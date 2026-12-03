@@ -299,6 +299,94 @@ app.use((req, res) => {
   res.status(404).json({ error: 'Route not found' });
 });
 
+// ==========================================
+// VOTIFY - ROUTES PUBLIQUES DES COMPETITIONS
+// ==========================================
+
+app.get('/api/competitions', async (req, res, next) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        c.id,
+        c.title,
+        c.description,
+        c.country,
+        c.start_at,
+        c.end_at,
+        c.status,
+        u.full_name AS organizer_name,
+        (
+          SELECT COUNT(*)
+          FROM candidates ca
+          JOIN categories cat ON cat.id = ca.category_id
+          WHERE cat.competition_id = c.id
+        )::int AS candidate_count
+      FROM competitions c
+      JOIN users u ON u.id = c.organizer_id
+      WHERE c.status = 'published'
+      ORDER BY c.created_at DESC
+    `);
+
+    res.json({ competitions: result.rows });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/competitions/:id', async (req, res, next) => {
+  try {
+    const competition = await pool.query(`
+      SELECT
+        c.id,
+        c.title,
+        c.description,
+        c.country,
+        c.start_at,
+        c.end_at,
+        c.status,
+        u.full_name AS organizer_name
+      FROM competitions c
+      JOIN users u ON u.id = c.organizer_id
+      WHERE c.id = $1 AND c.status = 'published'
+    `, [req.params.id]);
+
+    if (!competition.rows.length) {
+      return res.status(404).json({
+        error: 'Competition not found'
+      });
+    }
+
+    const categories = await pool.query(`
+      SELECT
+        cat.id,
+        cat.name,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'id', ca.id,
+              'name', ca.name,
+              'biography', ca.biography,
+              'photo_url', ca.photo_url
+            )
+          ) FILTER (WHERE ca.id IS NOT NULL),
+          '[]'::json
+        ) AS candidates
+      FROM categories cat
+      LEFT JOIN candidates ca ON ca.category_id = cat.id
+      WHERE cat.competition_id = $1
+      GROUP BY cat.id, cat.name
+      ORDER BY cat.id
+    `, [req.params.id]);
+
+    res.json({
+      competition: competition.rows[0],
+      categories: categories.rows
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.use((error, req, res, next) => {
   console.error('VOTIFY API error:', error.message);
   res.status(500).json({ error: 'Internal server error' });
