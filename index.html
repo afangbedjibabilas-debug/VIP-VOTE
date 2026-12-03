@@ -348,6 +348,10 @@ async function openCompetition(id){
   const r=await api("/api/competitions/"+encodeURIComponent(id));
   const c=r.competition||r;
   const categories=r.categories||c.categories||[];
+  const canShareCandidateLinks = !!currentUser && (
+   currentUser.role === "admin" ||
+   (currentUser.role === "organizer" && String(c.organizer_id) === String(currentUser.id))
+  );
   let html=`
    <div class="card">
     <span class="badge">${esc(c.status||"Compétition")}</span>
@@ -363,20 +367,50 @@ async function openCompetition(id){
    html+=`<div class="sectionhead"><h2>${esc(cat.name)}</h2></div><div class="grid">`;
    candidates.forEach(k=>{
     html+=`
-     <article class="card">
+     <article class="card" id="candidate-${esc(k.id)}">
       ${k.photo_url?`<img src="${esc(k.photo_url)}" alt="" style="width:100%;height:170px;object-fit:cover;border-radius:10px">`:""}
       <h3>${esc(k.name)}</h3>
       <p>${esc(k.biography||"")}</p>
-      <button class="btn" onclick="prepareVote('${esc(k.id)}')">Préparer un vote</button>
+      <div class="actions">
+       <button class="btn" onclick="prepareVote('${esc(k.id)}')">Préparer un vote</button>
+       ${canShareCandidateLinks ? `<button class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(k.id)}','${esc(k.name)}')">Copier le lien du candidat</button>` : ""}
+      </div>
      </article>`;
    });
    html+="</div>";
    if(!candidates.length)html+="<p>Aucun candidat dans cette catégorie.</p>";
   });
   box.innerHTML=html;
+  const sharedCandidate=new URLSearchParams(window.location.search).get("candidate");
+  if(sharedCandidate){
+   const target=document.getElementById("candidate-"+sharedCandidate);
+   if(target){target.scrollIntoView({behavior:"smooth",block:"center"});target.style.outline="3px solid #6554e8";target.style.outlineOffset="3px";}
+  }
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
 }
 
+
+function candidateShareUrl(competitionId,candidateId){
+ const url=new URL(window.location.href);
+ url.search="";url.hash="";
+ url.searchParams.set("competition",competitionId);
+ url.searchParams.set("candidate",candidateId);
+ return url.toString();
+}
+
+async function copyCandidateLink(competitionId,candidateId,candidateName){
+ if(!currentUser || !["admin","organizer"].includes(currentUser.role)){
+  message("La copie des liens est réservée aux organisateurs et administrateurs.",true);
+  return;
+ }
+ const link=candidateShareUrl(competitionId,candidateId);
+ try{
+  await navigator.clipboard.writeText(link);
+  message("Lien de "+candidateName+" copié. Vous pouvez l'envoyer au nominé.");
+ }catch(err){
+  window.prompt("Copiez le lien personnel de "+candidateName+" :",link);
+ }
+}
 
 async function prepareVote(candidateId){
  if(!token){
@@ -586,6 +620,7 @@ async function manageCompetition(id){
    ` : ""}
    <h4>${esc(candidate.name)}</h4>
    <p>${esc(candidate.biography||"Aucune biographie")}</p>
+   <button type="button" class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(candidate.id)}','${esc(candidate.name)}')">Copier le lien personnel</button>
   </div>
  `).join("")||"<p>Aucun candidat enregistré.</p>"}
 </div>
@@ -841,6 +876,9 @@ async function loadAdminCompetitions(){
               <td>${Number(c.total_votes || 0).toLocaleString("fr-FR")}</td>
               <td>${money(c.confirmed_amount || 0, c.currency || "XOF")}</td>
               <td>
+                <button class="btn secondary" onclick="openCompetition('${esc(c.id)}')">
+                  Voir les candidats et leurs liens
+                </button>
                 <button class="btn secondary"
                   onclick="updateAdminCompetitionStatus('${esc(c.id)}')">
                   Enregistrer
@@ -893,6 +931,13 @@ async function loadAdminVotes(){
 
 async function init(){
  await refreshUser();
+ const params=new URLSearchParams(window.location.search);
+ const sharedCompetition=params.get("competition");
+ const sharedCandidate=params.get("candidate");
+ if(sharedCompetition){
+  await openCompetition(sharedCompetition);
+  return;
+ }
  await loadCompetitions();
  page("home");
 }
