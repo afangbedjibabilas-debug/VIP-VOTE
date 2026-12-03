@@ -733,7 +733,7 @@ document.getElementById("adminStats").innerHTML =
         <h2>${Number(value || 0).toLocaleString("fr-FR")}</h2>
       </div>`
     )
-  ).join("") || "<p>Statistiques non disponibles.</p>"; disponibles.</p>";
+    ).join("") || "<p>Statistiques non disponibles.</p>";
  }catch(err){
   document.getElementById("adminStats").innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
  }
