@@ -795,12 +795,15 @@ app.post('/api/votes/prepare', authenticate,
       });
     }
 
-    SELECT ca.id, ca.status AS candidate_status,
-       cat.competition_id,
-       comp.status AS competition_status,
-       comp.vote_price,
-       comp.currency,
-       comp.start_at, comp.end_at
+    
+    const result = await pool.query(`
+      SELECT ca.id,
+             cat.competition_id,
+             comp.status AS competition_status,
+             comp.vote_price,
+             comp.currency,
+             comp.start_at,
+             comp.end_at
       FROM candidates ca
       JOIN categories cat ON cat.id = ca.category_id
       JOIN competitions comp ON comp.id = cat.competition_id
@@ -810,11 +813,11 @@ app.post('/api/votes/prepare', authenticate,
     const candidate = result.rows[0];
 
     if (!candidate ||
-    candidate.competition_status !== 'published') {
-  return res.status(400).json({
-    error: 'Vote indisponible'
-  });
-}
+        candidate.competition_status !== 'published') {
+      return res.status(400).json({
+        error: 'Vote indisponible : la compétition n’est pas publiée'
+      });
+    }
 
 if (candidate.candidate_status !== 'published') {
   return res.status(400).json({
