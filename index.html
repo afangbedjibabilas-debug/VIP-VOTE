@@ -792,19 +792,70 @@ async function updateUser(id){
 }
 
 async function loadAdminCompetitions(){
- const box=document.getElementById("adminCompetitions");
- box.innerHTML="Chargement...";
- try{
-  const r=await api("/api/admin/competitions");
-  const list=Array.isArray(r)?r:(r.competitions||[]);
-  box.innerHTML=`
-   <table><thead><tr><th>Compétition</th><th>Pays</th><th>Statut</th><th>Votes</th></tr></thead>
-   <tbody>
-   ${list.map(c=>`
-    <tr><td>${esc(c.title)}</td><td>${esc(c.country||"")}</td><td>${esc(c.status)}</td><td>${Number(c.total_votes||0)}</td></tr>
-   `).join("")}
-   </tbody></table>`;
- }catch(err){box.innerHTML=esc(err.message)}
+  const box = document.getElementById("adminCompetitions");
+  box.innerHTML = "Chargement...";
+
+  try{
+    const r = await api("/api/admin/competitions");
+    const list = Array.isArray(r) ? r : (r.competitions || []);
+
+    box.innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>Compétition</th>
+            <th>Pays</th>
+            <th>Statut</th>
+            <th>Votes</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(c => `
+            <tr>
+              <td>${esc(c.title)}</td>
+              <td>${esc(c.country || "")}</td>
+              <td>
+                <select id="competition-status-${esc(c.id)}">
+                  ${["draft","published","paused","closed"].map(status =>
+                    `<option value="${status}" ${c.status === status ? "selected" : ""}>
+                      ${{draft:"Brouillon",published:"Publiée",paused:"En pause",closed:"Clôturée"}[status]}
+                    </option>`
+                  ).join("")}
+                </select>
+              </td>
+              <td>${Number(c.total_votes || 0)}</td>
+              <td>
+                <button class="btn secondary"
+                  onclick="updateAdminCompetitionStatus('${esc(c.id)}')">
+                  Enregistrer
+                </button>
+              </td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>`;
+  }catch(err){
+    box.innerHTML = esc(err.message);
+  }
+}
+
+async function updateAdminCompetitionStatus(id){
+  const status = document.getElementById("competition-status-"+id).value;
+
+  if(!confirm("Confirmer le changement de statut de cette compétition ?")) return;
+
+  try{
+    await api("/api/competitions/"+encodeURIComponent(id)+"/status",{
+      method:"PATCH",
+      body:JSON.stringify({status})
+    });
+
+    message("Statut de la compétition mis à jour.");
+    loadAdminCompetitions();
+  }catch(err){
+    message(err.message,true);
+  }
 }
 
 async function loadAdminVotes(){
