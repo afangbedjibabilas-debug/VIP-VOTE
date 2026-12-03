@@ -573,6 +573,22 @@ async function manageCompetition(id){
         <button class="btn">Ajouter le candidat</button>
        </form>
        <p class="small muted">${(cat.candidates||[]).length} candidat(s)</p>
+
+<div class="candidateList">
+ ${(cat.candidates||[]).map(candidate=>`
+  <div class="card">
+   ${candidate.photo_url ? `
+    <img
+     src="${esc(candidate.photo_url)}"
+     alt="${esc(candidate.name)}"
+     style="width:120px;height:120px;object-fit:cover;border-radius:12px"
+    >
+   ` : ""}
+   <h4>${esc(candidate.name)}</h4>
+   <p>${esc(candidate.biography||"Aucune biographie")}</p>
+  </div>
+ `).join("")||"<p>Aucun candidat enregistré.</p>"}
+</div>
       </div>
      `).join("")||"<p>Aucune catégorie.</p>"}
     </div>
