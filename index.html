@@ -548,7 +548,7 @@ async function manageCompetition(id){
  const box=document.getElementById("manageCompetition");
  box.innerHTML="<div class='card'>Chargement...</div>";
  try{
-  const r=await api("/api/competitions/"+encodeURIComponent(id));
+  const r=await api("/api/organizer/competitions/"+encodeURIComponent(id))
   const c=r.competition||r;
   const categories=r.categories||c.categories||[];
   box.innerHTML=`
