@@ -679,6 +679,7 @@ app.delete('/api/candidates/:id', authenticate,
 );
 
 // PRÉPARATION DE VOTE : AUCUN PAIEMENT N'EST CONFIRMÉ ICI
+
 app.post('/api/votes/prepare', authenticate,
   asyncHandler(async (req, res) => {
     const candidateId = req.body.candidateId;
@@ -686,7 +687,20 @@ app.post('/api/votes/prepare', authenticate,
 
     if (!validId(candidateId) || !Number.isInteger(quantity) ||
         quantity < 1 || quantity > 10000) {
-      return res.status(400).json({ error: 'Candidat ou quantité invalide' });
+      return res.status(400).json({
+        error: 'Candidat ou quantité invalide'
+      });
+    }
+
+    const apiKey = process.env.SASPAY_API_KEY;
+    const baseUrl = (
+      process.env.SASPAY_BASE_URL || 'https://api.saspay.me/api/v1'
+    ).replace(/\/+$/, '');
+
+    if (!apiKey) {
+      return res.status(500).json({
+        error: 'Configuration SASPAY manquante'
+      });
     }
 
     const result = await pool.query(`
@@ -700,35 +714,145 @@ app.post('/api/votes/prepare', authenticate,
     `, [candidateId]);
 
     const candidate = result.rows[0];
+
     if (!candidate || candidate.status !== 'published') {
-      return res.status(400).json({ error: 'Vote indisponible' });
+      return res.status(400).json({
+        error: 'Vote indisponible'
+      });
+    }
+
+    if (candidate.status !== 'published') {
+      return res.status(400).json({
+        error: 'Cette candidature n’accepte pas les votes'
+      });
     }
 
     const now = Date.now();
-    if ((candidate.start_at && now < Date.parse(candidate.start_at)) ||
-        (candidate.end_at && now > Date.parse(candidate.end_at))) {
-      return res.status(400).json({ error: 'Période de vote fermée' });
+
+    if ((candidate.start_at &&
+         now < Date.parse(candidate.start_at)) ||
+        (candidate.end_at &&
+         now > Date.parse(candidate.end_at))) {
+      return res.status(400).json({
+        error: 'Période de vote fermée'
+      });
+    }
+
+    if (candidate.status !== 'published') {
+      return res.status(400).json({
+        error: 'Les votes ne sont pas ouverts'
+      });
     }
 
     const amount = Number(candidate.vote_price) * quantity;
+    const currency = String(candidate.currency || '').toUpperCase();
 
-    const vote = await pool.query(`
+    if (!Number.isFinite(amount) || amount <= 0 ||
+        !/^[A-Z]{3}$/.test(currency)) {
+      return res.status(400).json({
+        error: 'Montant ou devise invalide'
+      });
+    }
+
+    const voteResult = await pool.query(`
       INSERT INTO vote_transactions
         (voter_id, candidate_id, competition_id, quantity,
-         amount, currency, status)
-      VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-      RETURNING id, candidate_id, quantity, amount, currency, status, created_at
+         amount, currency, payment_provider, status)
+      VALUES ($1, $2, $3, $4, $5, $6, 'SASPAY', 'pending')
+      RETURNING id, candidate_id, quantity, amount, currency,
+                status, created_at
     `, [
-      req.user.id, candidateId, candidate.competition_id,
-      quantity, amount, candidate.currency
+      req.user.id,
+      candidateId,
+      candidate.competition_id,
+      quantity,
+      amount,
+      currency
     ]);
 
-    res.status(201).json({
-      message: 'Demande créée. Paiement en attente de connexion.',
-      vote: vote.rows[0]
-    });
+    const vote = voteResult.rows[0];
+
+    try {
+      const paymentResponse = await fetch(
+        `${baseUrl}/checkout-sessions/`,
+        {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            'Accept': 'application/json'
+          },
+          body: JSON.stringify({
+            amount: amount.toFixed(2),
+            currency,
+            customer_email: req.user.email,
+            customer_name: req.user.full_name,
+            description: `Vote VOTIFY - ${quantity} voix`,
+            fee_charge_mode: 'ADD_ON',
+            metadata: {
+              vote_id: String(vote.id),
+              voter_id: String(req.user.id),
+              candidate_id: String(candidateId)
+            },
+            ...(process.env.VOTIFY_RETURN_URL
+              ? { return_url: process.env.VOTIFY_RETURN_URL }
+              : {})
+          }),
+          signal: AbortSignal.timeout(20000)
+        }
+      );
+
+      const paymentData = await paymentResponse.json();
+      const session = paymentData.data || paymentData;
+
+      if (!paymentResponse.ok) {
+        throw new Error(
+          session.message || session.error ||
+          'SASPAY a refusé la création du paiement'
+        );
+      }
+
+      const sessionId = session.id || session.session_id;
+      const checkoutUrl = session.checkout_url;
+
+      if (!sessionId || !checkoutUrl ||
+          !/^https:\/\//i.test(checkoutUrl)) {
+        throw new Error('Réponse SASPAY incomplète');
+      }
+
+      await pool.query(`
+        UPDATE vote_transactions
+        SET provider_reference = $1,
+            payment_provider = 'SASPAY'
+        WHERE id = $2 AND status = 'pending'
+      `, [String(sessionId), vote.id]);
+
+      return res.status(201).json({
+        message: 'Session de paiement créée',
+        vote: {
+          ...vote,
+          payment_provider: 'SASPAY',
+          provider_reference: String(sessionId)
+        },
+        checkout_url: checkoutUrl
+      });
+
+    } catch (error) {
+      await pool.query(`
+        UPDATE vote_transactions
+        SET status = 'failed'
+        WHERE id = $1 AND status = 'pending'
+      `, [vote.id]);
+
+      console.error('SASPAY checkout error:', error.message);
+
+      return res.status(502).json({
+        error: 'Impossible de démarrer le paiement. Réessayez.'
+      });
+    }
   })
 );
+
 
 app.get('/api/votes/my', authenticate,
   asyncHandler(async (req, res) => {
