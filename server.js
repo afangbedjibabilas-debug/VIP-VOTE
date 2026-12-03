@@ -819,14 +819,7 @@ app.post('/api/votes/prepare', authenticate,
       });
     }
 
-if (candidate.candidate_status !== 'published') {
-  return res.status(400).json({
-    error: 'Cette candidature n’accepte pas les votes'
-  });
-}
-  
-
-    const now = Date.now();
+const now = Date.now();
 
     if ((candidate.start_at &&
          now < Date.parse(candidate.start_at)) ||
@@ -834,12 +827,6 @@ if (candidate.candidate_status !== 'published') {
          now > Date.parse(candidate.end_at))) {
       return res.status(400).json({
         error: 'Période de vote fermée'
-      });
-    }
-
-    if (candidate.status !== 'published') {
-      return res.status(400).json({
-        error: 'Les votes ne sont pas ouverts'
       });
     }
 
@@ -1176,9 +1163,25 @@ app.patch('/api/admin/users/:id', authenticate, allowRoles('admin'),
 app.get('/api/admin/competitions', authenticate, allowRoles('admin'),
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
-      SELECT c.*, u.full_name AS organizer_name
+      SELECT c.*, u.full_name AS organizer_name,
+        COALESCE(v.total_votes, 0)::bigint AS total_votes,
+        COALESCE(v.confirmed_amount, 0)::numeric AS confirmed_amount,
+        COALESCE(ca.candidate_count, 0)::int AS candidate_count
       FROM competitions c
       JOIN users u ON u.id = c.organizer_id
+      LEFT JOIN (
+        SELECT competition_id,
+          SUM(quantity) FILTER (WHERE status = 'confirmed') AS total_votes,
+          SUM(amount) FILTER (WHERE status = 'confirmed') AS confirmed_amount
+        FROM vote_transactions
+        GROUP BY competition_id
+      ) v ON v.competition_id = c.id
+      LEFT JOIN (
+        SELECT cat.competition_id, COUNT(cand.id) AS candidate_count
+        FROM categories cat
+        LEFT JOIN candidates cand ON cand.category_id = cat.id
+        GROUP BY cat.competition_id
+      ) ca ON ca.competition_id = c.id
       ORDER BY c.created_at DESC
     `);
     res.json({ competitions: result.rows });
