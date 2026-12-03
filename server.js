@@ -690,7 +690,61 @@ app.post('/api/categories/:id/candidates', authenticate,
     res.status(201).json({ candidate: result.rows[0] });
   })
 );
+// MODIFIER UN CANDIDAT
+app.patch('/api/candidates/:id', authenticate,
+  allowRoles('organizer', 'admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({ error: 'Identifiant invalide' });
+    }
 
+    const candidate = await getCandidate(req.params.id);
+
+    if (!candidate) {
+      return res.status(404).json({ error: 'Candidat introuvable' });
+    }
+
+    const comp = await canManageCompetition(
+      req,
+      candidate.competition_id
+    );
+
+    if (comp === null) {
+      return res.status(404).json({ error: 'Compétition introuvable' });
+    }
+
+    if (comp === false) {
+      return res.status(403).json({ error: 'Accès refusé' });
+    }
+
+    const name = req.body.name === undefined
+      ? null : clean(req.body.name);
+
+    if (name !== null && !name) {
+      return res.status(400).json({ error: 'Nom obligatoire' });
+    }
+
+    const biography = req.body.biography === undefined
+      ? null : clean(req.body.biography);
+
+    const photoUrl = req.body.photoUrl === undefined
+      ? null : clean(req.body.photoUrl);
+
+    const result = await pool.query(`
+      UPDATE candidates SET
+        name = COALESCE($1, name),
+        biography = COALESCE($2, biography),
+        photo_url = COALESCE($3, photo_url)
+      WHERE id = $4
+      RETURNING *
+    `, [name, biography, photoUrl, req.params.id]);
+
+    res.json({
+      message: 'Candidat modifié avec succès',
+      candidate: result.rows[0]
+    });
+  })
+);
 app.delete('/api/candidates/:id', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
@@ -741,10 +795,12 @@ app.post('/api/votes/prepare', authenticate,
       });
     }
 
-    const result = await pool.query(`
-      SELECT ca.id, cat.competition_id,
-             comp.status, comp.vote_price, comp.currency,
-             comp.start_at, comp.end_at
+    SELECT ca.id, ca.status AS candidate_status,
+       cat.competition_id,
+       comp.status AS competition_status,
+       comp.vote_price,
+       comp.currency,
+       comp.start_at, comp.end_at
       FROM candidates ca
       JOIN categories cat ON cat.id = ca.category_id
       JOIN competitions comp ON comp.id = cat.competition_id
@@ -753,17 +809,19 @@ app.post('/api/votes/prepare', authenticate,
 
     const candidate = result.rows[0];
 
-    if (!candidate || candidate.status !== 'published') {
-      return res.status(400).json({
-        error: 'Vote indisponible'
-      });
-    }
+    if (!candidate ||
+    candidate.competition_status !== 'published') {
+  return res.status(400).json({
+    error: 'Vote indisponible'
+  });
+}
 
-    if (candidate.status !== 'published') {
-      return res.status(400).json({
-        error: 'Cette candidature n’accepte pas les votes'
-      });
-    }
+if (candidate.candidate_status !== 'published') {
+  return res.status(400).json({
+    error: 'Cette candidature n’accepte pas les votes'
+  });
+}
+  
 
     const now = Date.now();
 
