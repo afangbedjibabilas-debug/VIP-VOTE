@@ -719,11 +719,21 @@ async function loadAdmin(){
  workspace.classList.remove("hidden");
  try{
   const r=await api("/api/admin/overview");
-  const stats=r.stats||r;
-  document.getElementById("adminStats").innerHTML=Object.entries(stats)
-   .filter(([k,v])=>typeof v==="number")
-   .map(([k,v])=>`<div class="card"><p class="muted">${esc(k.replaceAll("_"," "))}</p><h2>${Number(v).toLocaleString("fr-FR")}</h2></div>`)
-   .join("")||"<p>Statistiques non disponibles.</p>";
+  const groups = [
+  ["Utilisateurs", r.users || {}],
+  ["Compétitions", r.competitions || {}],
+  ["Votes et paiements", r.votes || {}]
+];
+
+document.getElementById("adminStats").innerHTML =
+  groups.flatMap(([group, values]) =>
+    Object.entries(values).map(([key, value]) =>
+      `<div class="card">
+        <p class="muted">${esc(group)} · ${esc(key.replaceAll("_", " "))}</p>
+        <h2>${Number(value || 0).toLocaleString("fr-FR")}</h2>
+      </div>`
+    )
+  ).join("") || "<p>Statistiques non disponibles.</p>"; disponibles.</p>";
  }catch(err){
   document.getElementById("adminStats").innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
  }
