@@ -377,26 +377,38 @@ async function openCompetition(id){
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
 }
 
+
 async function prepareVote(candidateId){
  if(!token){
   message("Connectez-vous avant de voter.",true);
   page("login");
   return;
  }
- const quantity=Number(prompt("Nombre de votes à préparer :","1"));
+
+ const quantity=Number(prompt("Nombre de votes :","1"));
+
  if(!Number.isInteger(quantity)||quantity<1){
   message("Quantité invalide.",true);
   return;
  }
+
  try{
-  await api("/api/votes/prepare",{
+  const result=await api("/api/votes/prepare",{
    method:"POST",
    body:JSON.stringify({candidateId,quantity})
   });
-  message("Demande de vote préparée.");
-  alert("Votre demande est enregistrée en attente. Le paiement réel n'est pas encore intégré : ce vote n'est donc pas encore confirmé.");
- }catch(err){message(err.message,true)}
+
+  if(!result.checkout_url){
+   throw new Error("Lien de paiement introuvable.");
+  }
+
+  window.location.href=result.checkout_url;
+
+ }catch(err){
+  message(err.message,true);
+ }
 }
+
 
 async function loadResults(){
  const box=document.getElementById("resultsList");
