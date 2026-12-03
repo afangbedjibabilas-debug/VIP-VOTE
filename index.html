@@ -719,20 +719,30 @@ async function loadAdmin(){
  workspace.classList.remove("hidden");
  try{
   const r=await api("/api/admin/overview");
+  const statLabels = {
+    total: "Total",
+    active: "Actifs",
+    suspended: "Suspendus",
+    banned: "Bannis",
+    published: "Publiées",
+    confirmed_transactions: "Paiements confirmés",
+    confirmed_votes: "Votes confirmés",
+    confirmed_amount: "Montant brut confirmé (devises mélangées)"
+  };
   const groups = [
-  ["Utilisateurs", r.users || {}],
-  ["Compétitions", r.competitions || {}],
-  ["Votes et paiements", r.votes || {}]
-];
-
-document.getElementById("adminStats").innerHTML =
-  groups.flatMap(([group, values]) =>
-    Object.entries(values).map(([key, value]) =>
-      `<div class="card">
-        <p class="muted">${esc(group)} · ${esc(key.replaceAll("_", " "))}</p>
-        <h2>${Number(value || 0).toLocaleString("fr-FR")}</h2>
-      </div>`
-    )
+    ["Utilisateurs", r.users || {}],
+    ["Compétitions", r.competitions || {}],
+    ["Votes et paiements", r.votes || {}]
+  ];
+  document.getElementById("adminStats").innerHTML =
+    groups.flatMap(([group, values]) =>
+      Object.entries(values).map(([key, value]) => {
+        const formatted = Number(value || 0).toLocaleString("fr-FR");
+        return `<div class="card">
+          <p class="muted">${esc(group)} · ${esc(statLabels[key] || key)}</p>
+          <h2>${esc(formatted)}</h2>
+        </div>`;
+      })
     ).join("") || "<p>Statistiques non disponibles.</p>";
  }catch(err){
   document.getElementById("adminStats").innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
@@ -748,23 +758,24 @@ async function loadAdminUsers(){
   const r=await api("/api/admin/users");
   const users=Array.isArray(r)?r:(r.users||[]);
   box.innerHTML=`
-   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Modification</th></tr></thead>
+   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Statut</th><th>Modification</th></tr></thead>
    <tbody>
    ${users.map(u=>`
     <tr>
      <td>${esc(u.full_name||u.fullName||"")}</td>
      <td>${esc(u.email)}</td>
      <td>${esc(u.role)}</td>
+     <td>${esc(u.status || "active")}</td>
      <td>
-      <select id="role-${esc(u.id)}">
+      <select id="role-${esc(u.id)}" ${String(u.id)===String(currentUser.id)?"disabled":""}>
        ${["voter","organizer","jury","admin"].map(role=>`<option value="${role}" ${u.role===role?"selected":""}>${role}</option>`).join("")}
       </select>
-     <select id="status-${esc(u.id)}">
-  ${["active","suspended","banned"].map(status =>
-    `<option value="${status}" ${(u.status || "active") === status ? "selected" : ""}>${status}</option>`
-  ).join("")}
-</select>
-      <button class="btn secondary" onclick="updateUser('${esc(u.id)}')">Modifier</button>
+      <select id="status-${esc(u.id)}" ${String(u.id)===String(currentUser.id)?"disabled":""}>
+       ${["active","suspended","banned"].map(status =>
+         `<option value="${status}" ${(u.status || "active") === status ? "selected" : ""}>${status}</option>`
+       ).join("")}
+      </select>
+      <button class="btn secondary" onclick="updateUser('${esc(u.id)}')" ${String(u.id)===String(currentUser.id)?"disabled":""}>Modifier</button>
      </td>
     </tr>
    `).join("")}
@@ -806,7 +817,9 @@ async function loadAdminCompetitions(){
             <th>Compétition</th>
             <th>Pays</th>
             <th>Statut</th>
+            <th>Candidats</th>
             <th>Votes</th>
+            <th>Recettes confirmées</th>
             <th>Action</th>
           </tr>
         </thead>
@@ -824,7 +837,9 @@ async function loadAdminCompetitions(){
                   ).join("")}
                 </select>
               </td>
-              <td>${Number(c.total_votes || 0)}</td>
+              <td>${Number(c.candidate_count || 0)}</td>
+              <td>${Number(c.total_votes || 0).toLocaleString("fr-FR")}</td>
+              <td>${money(c.confirmed_amount || 0, c.currency || "XOF")}</td>
               <td>
                 <button class="btn secondary"
                   onclick="updateAdminCompetitionStatus('${esc(c.id)}')">
@@ -841,7 +856,9 @@ async function loadAdminCompetitions(){
 }
 
 async function updateAdminCompetitionStatus(id){
-  const status = document.getElementById("competition-status-"+id).value;
+  const control = document.getElementById("competition-status-"+id);
+  if(!control) return message("Compétition introuvable dans le tableau.",true);
+  const status = control.value;
 
   if(!confirm("Confirmer le changement de statut de cette compétition ?")) return;
 
