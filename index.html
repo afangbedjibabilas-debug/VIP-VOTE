@@ -567,7 +567,9 @@ async function manageCompetition(id){
        <form class="candidateForm" data-category="${esc(cat.id)}">
         <label>Nom du candidat</label><input name="name" required>
         <label>Biographie</label><textarea name="biography"></textarea>
-        <label>URL de la photo</label><input type="url" name="photoUrl">
+        <label>Photo du candidat</label>
+<input type="file" name="photoFile" accept="image/*" required>
+<img class="photoPreview" style="display:none;width:150px;height:150px;object-fit:cover;border-radius:12px;margin:10px 0">
         <button class="btn">Ajouter le candidat</button>
        </form>
        <p class="small muted">${(cat.candidates||[]).length} candidat(s)</p>
