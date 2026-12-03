@@ -759,6 +759,11 @@ async function loadAdminUsers(){
       <select id="role-${esc(u.id)}">
        ${["voter","organizer","jury","admin"].map(role=>`<option value="${role}" ${u.role===role?"selected":""}>${role}</option>`).join("")}
       </select>
+     <select id="status-${esc(u.id)}">
+  ${["active","suspended","banned"].map(status =>
+    `<option value="${status}" ${(u.status || "active") === status ? "selected" : ""}>${status}</option>`
+  ).join("")}
+</select>
       <button class="btn secondary" onclick="updateUser('${esc(u.id)}')">Modifier</button>
      </td>
     </tr>
@@ -768,15 +773,22 @@ async function loadAdminUsers(){
 }
 
 async function updateUser(id){
- const role=document.getElementById("role-"+id).value;
- if(!confirm("Confirmer le changement de rôle ?"))return;
- try{
-  await api("/api/admin/users/"+encodeURIComponent(id),{
-   method:"PATCH",body:JSON.stringify({role})
-  });
-  message("Rôle mis à jour.");
-  loadAdminUsers();
- }catch(err){message(err.message,true)}
+  const role = document.getElementById("role-"+id).value;
+  const status = document.getElementById("status-"+id).value;
+
+  if(!confirm("Confirmer la modification du rôle et du statut ?")) return;
+
+  try{
+    await api("/api/admin/users/"+encodeURIComponent(id),{
+      method:"PATCH",
+      body:JSON.stringify({role,status})
+    });
+
+    message("Membre mis à jour.");
+    loadAdminUsers();
+  }catch(err){
+    message(err.message,true);
+  }
 }
 
 async function loadAdminCompetitions(){
