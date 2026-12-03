@@ -599,18 +599,78 @@ async function manageCompetition(id){
   });
 
   document.querySelectorAll(".candidateForm").forEach(form=>{
-   form.addEventListener("submit",async ev=>{
-    ev.preventDefault();
-    const data=Object.fromEntries(new FormData(form).entries());
-    try{
-     await api("/api/categories/"+encodeURIComponent(form.dataset.category)+"/candidates",{
-      method:"POST",body:JSON.stringify(data)
-     });
-     message("Candidat ajouté.");
-     manageCompetition(id);
-    }catch(err){message(err.message,true)}
-   });
+  const fileInput = form.querySelector('[name="photoFile"]');
+  const preview = form.querySelector(".photoPreview");
+
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      message("Choisis un fichier image.", true);
+      fileInput.value = "";
+      preview.style.display = "none";
+      return;
+    }
+
+    preview.src = URL.createObjectURL(file);
+    preview.style.display = "block";
   });
+
+  form.addEventListener("submit", async ev=>{
+    ev.preventDefault();
+
+    const file = fileInput.files[0];
+    if (!file) {
+      message("Choisis la photo du candidat.", true);
+      return;
+    }
+
+    try {
+      const photoUrl = await new Promise((resolve, reject) => {
+        const img = new Image();
+        const objectUrl = URL.createObjectURL(file);
+
+        img.onload = () => {
+          const canvas = document.createElement("canvas");
+          const scale = Math.min(1, 1200 / Math.max(img.width, img.height));
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+
+          canvas.getContext("2d").drawImage(
+            img, 0, 0, canvas.width, canvas.height
+          );
+
+          URL.revokeObjectURL(objectUrl);
+          resolve(canvas.toDataURL("image/jpeg", 0.78));
+        };
+
+        img.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error("Impossible de lire cette photo."));
+        };
+
+        img.src = objectUrl;
+      });
+
+      const data = {
+        name: form.elements.name.value,
+        biography: form.elements.biography.value,
+        photoUrl
+      };
+
+      await api("/api/categories/"+encodeURIComponent(form.dataset.category)+"/candidates", {
+        method: "POST",
+        body: JSON.stringify(data)
+      });
+
+      message("Candidat ajouté avec sa photo.");
+      manageCompetition(id);
+    } catch(err) {
+      message(err.message, true);
+    }
+  });
+});
 
   document.getElementById("juryForm").addEventListener("submit",async ev=>{
    ev.preventDefault();
