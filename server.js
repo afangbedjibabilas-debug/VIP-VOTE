@@ -418,7 +418,7 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
   }
 
   const competition = await pool.query(`
-    SELECT c.id, c.title, c.description, c.country,
+    SELECT c.id, c.organizer_id, c.title, c.description, c.country,
            c.start_at, c.end_at, c.status, c.vote_price, c.currency,
            c.jury_enabled, c.jury_public, c.jury_locked,
            u.full_name AS organizer_name
