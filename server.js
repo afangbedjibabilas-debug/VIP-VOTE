@@ -454,7 +454,45 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
     categories: categories.rows
   });
 }));
+// DÉTAIL PRIVÉ POUR L'ORGANISATEUR
+app.get('/api/organizer/competitions/:id', authenticate,
+  allowRoles('organizer', 'admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({ error: 'Identifiant invalide' });
+    }
 
+    const competition = await canManageCompetition(req, req.params.id);
+
+    if (competition === null) {
+      return res.status(404).json({ error: 'Compétition introuvable' });
+    }
+
+    if (competition === false) {
+      return res.status(403).json({ error: 'Accès refusé' });
+    }
+
+    const categories = await pool.query(`
+      SELECT cat.id, cat.name,
+        COALESCE(
+          json_agg(json_build_object(
+            'id', ca.id,
+            'name', ca.name,
+            'biography', ca.biography,
+            'photo_url', ca.photo_url
+          )) FILTER (WHERE ca.id IS NOT NULL),
+          '[]'::json
+        ) AS candidates
+      FROM categories cat
+      LEFT JOIN candidates ca ON ca.category_id = cat.id
+      WHERE cat.competition_id = $1
+      GROUP BY cat.id, cat.name
+      ORDER BY cat.id
+    `, [req.params.id]);
+
+    res.json({ competition, categories: categories.rows });
+  })
+);
 // RÉSULTATS
 app.get('/api/competitions/:id/results', asyncHandler(async (req, res) => {
   if (!validId(req.params.id)) {
