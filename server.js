@@ -806,6 +806,52 @@ app.get('/api/organizer/competitions', authenticate,
   })
 );
 
+
+// STATISTIQUES FINANCIÈRES DE L'ORGANISATEUR
+// Seuls les paiements confirmés sont comptabilisés.
+// Les montants restent séparés par compétition et par devise.
+app.get('/api/organizer/dashboard', authenticate,
+  allowRoles('organizer', 'admin'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      SELECT
+        c.id,
+        c.title,
+        c.status,
+        c.currency,
+        COUNT(v.id) FILTER (WHERE v.status = 'confirmed')::int
+          AS confirmed_transactions,
+        COALESCE(
+          SUM(v.quantity) FILTER (WHERE v.status = 'confirmed'), 0
+        )::bigint AS total_votes,
+        COALESCE(
+          SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0
+        )::numeric(18,2) AS gross_amount,
+        ROUND(
+          COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)
+          * 0.25, 2
+        )::numeric(18,2) AS platform_share_25,
+        ROUND(
+          COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)
+          * 0.75, 2
+        )::numeric(18,2) AS organizer_share_75
+      FROM competitions c
+      LEFT JOIN vote_transactions v ON v.competition_id = c.id
+      WHERE ($1 = 'admin' OR c.organizer_id = $2)
+      GROUP BY c.id
+      ORDER BY c.created_at DESC
+    `, [req.user.role, req.user.id]);
+
+    res.json({
+      commission_rates: {
+        platform_percent: 25,
+        organizer_percent: 75
+      },
+      competitions: result.rows
+    });
+  })
+);
+
 app.post('/api/competitions', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
@@ -1030,110 +1076,48 @@ app.delete('/api/candidates/:id', authenticate,
   })
 );
 
-// PRÉPARATION DE VOTE : AUCUN PAIEMENT N'EST CONFIRMÉ ICI
+// PRÉPARATION DES VOTES : UNE SEULE ROUTE POUR LES MEMBRES ET LE PUBLIC
+// Un membre connecté peut voter avec son compte. Un visiteur peut voter
+// sans compte, à condition de fournir son nom.
+const optionalAuthenticate = asyncHandler(async (req, res, next) => {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
 
-app.post('/api/votes/prepare', authenticate,
+  if (!token) {
+    req.user = null;
+    return next();
+  }
+
+  let payload;
+  try {
+    payload = jwt.verify(token, process.env.SESSION_SECRET, {
+      issuer: 'votify'
+    });
+  } catch {
+    return res.status(401).json({ error: 'Session invalide ou expirée' });
+  }
+
+  const result = await pool.query(
+    `SELECT id, full_name, email, role, country, preferred_language, status
+     FROM users WHERE id = $1`,
+    [payload.sub]
+  );
+
+  if (!result.rows.length || result.rows[0].status !== 'active') {
+    return res.status(401).json({ error: 'Compte indisponible' });
+  }
+
+  req.user = result.rows[0];
+  next();
+});
+
+app.post('/api/votes/prepare', optionalAuthenticate,
   asyncHandler(async (req, res) => {
     const candidateId = req.body.candidateId;
     const quantity = Number(req.body.quantity);
-
-    if (!validId(candidateId) || !Number.isInteger(quantity) ||
-        quantity < 1 || quantity > 10000) {
-      return res.status(400).json({
-        error: 'Candidat ou quantité invalide'
-      });
-    }
-
-    const apiKey = process.env.SASPAY_API_KEY;
-    const baseUrl = (
-      process.env.SASPAY_BASE_URL || 'https://api.saspay.me/api/v1'
-    ).replace(/\/+$/, '');
-
-    if (!apiKey) {
-      return res.status(500).json({
-        error: 'Configuration SASPAY manquante'
-      });
-    }
-
-    
-    const result = await pool.query(`
-      SELECT ca.id,
-             cat.competition_id,
-             comp.status AS competition_status,
-             comp.vote_price,
-             comp.currency,
-             comp.start_at,
-             comp.end_at
-      FROM candidates ca
-      JOIN categories cat ON cat.id = ca.category_id
-      JOIN competitions comp ON comp.id = cat.competition_id
-      WHERE ca.id = $1
-    `, [candidateId]);
-
-    const candidate = result.rows[0];
-
-    if (!candidate ||
-        candidate.competition_status !== 'published') {
-      return res.status(400).json({
-        error: 'Vote indisponible : la compétition n’est pas publiée'
-      });
-    }
-
-const now = Date.now();
-
-    if ((candidate.start_at &&
-         now < Date.parse(candidate.start_at)) ||
-        (candidate.end_at &&
-         now > Date.parse(candidate.end_at))) {
-      return res.status(400).json({
-        error: 'Période de vote fermée'
-      });
-    }
-
-    const amount = Number(candidate.vote_price) * quantity;
-    const currency = String(candidate.currency || '').toUpperCase();
-
-    if (!Number.isFinite(amount) || amount <= 0 ||
-        !/^[A-Z]{3}$/.test(currency)) {
-      return res.status(400).json({
-        error: 'Montant ou devise invalide'
-      });
-    }
-
-    const voteResult = await pool.query(`
-      INSERT INTO vote_transactions
-        (voter_id, candidate_id, competition_id, quantity,
-         amount, currency, payment_provider, status)
-      VALUES ($1, $2, $3, $4, $5, $6, 'SASPAY', 'pending')
-      RETURNING id, candidate_id, quantity, amount, currency,
-                status, created_at
-    `, [
-      req.user.id,
-      candidateId,
-      candidate.competition_id,
-      quantity,
-      amount,
-      currency
-    ]);
-
-    const vote = voteResult.rows[0];
-
-    try {
-      const paymentResponse = await fetch(
-        `${baseUrl}/checkout-sessions/`,
-        {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            'Accept': 'application/json'
-
-// PRÉPARATION DU VOTE PUBLIC SANS COMPTE
-app.post('/api/votes/prepare',
-  asyncHandler(async (req, res) => {
-    const candidateId = req.body.candidateId;
-    const quantity = Number(req.body.quantity);
-    const voterName = clean(req.body.name);
+    const voterName = clean(
+      req.body.name || (req.user && req.user.full_name)
+    );
 
     if (!validId(candidateId) ||
         !Number.isInteger(quantity) ||
@@ -1155,7 +1139,8 @@ app.post('/api/votes/prepare',
       });
     }
 
-    const result = await pool.query(`
+    // Seules les compétitions publiées acceptent de nouveaux paiements.
+    const candidateResult = await pool.query(`
       SELECT ca.id,
              cat.competition_id,
              comp.status AS competition_status,
@@ -1169,21 +1154,17 @@ app.post('/api/votes/prepare',
       WHERE ca.id = $1
     `, [candidateId]);
 
-    const candidate = result.rows[0];
+    const candidate = candidateResult.rows[0];
 
-    if (!candidate ||
-        candidate.competition_status !== 'published') {
+    if (!candidate || candidate.competition_status !== 'published') {
       return res.status(400).json({
-        error: 'Vote indisponible : compétition non publiée'
+        error: 'Vote indisponible : la compétition n’est pas publiée ou est clôturée'
       });
     }
 
     const now = Date.now();
-
-    if ((candidate.start_at &&
-         now < Date.parse(candidate.start_at)) ||
-        (candidate.end_at &&
-         now > Date.parse(candidate.end_at))) {
+    if ((candidate.start_at && now < Date.parse(candidate.start_at)) ||
+        (candidate.end_at && now > Date.parse(candidate.end_at))) {
       return res.status(400).json({
         error: 'La période de vote est fermée'
       });
@@ -1199,14 +1180,16 @@ app.post('/api/votes/prepare',
       });
     }
 
+    // La transaction reste pending jusqu'à une confirmation vérifiée de SASPAY.
     const voteResult = await pool.query(`
       INSERT INTO vote_transactions
         (voter_id, voter_name, candidate_id, competition_id,
          quantity, amount, currency, payment_provider, status)
-      VALUES (NULL, $1, $2, $3, $4, $5, $6, 'SASPAY', 'pending')
-      RETURNING id, candidate_id, quantity, amount, currency,
-                voter_name, status, created_at
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 'SASPAY', 'pending')
+      RETURNING id, candidate_id, competition_id, quantity, amount,
+                currency, voter_name, status, created_at
     `, [
+      req.user ? req.user.id : null,
       voterName,
       candidateId,
       candidate.competition_id,
@@ -1223,9 +1206,9 @@ app.post('/api/votes/prepare',
         {
           method: 'POST',
           headers: {
-            'Authorization': `Bearer ${apiKey}`,
+            Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json',
-            'Accept': 'application/json'
+            Accept: 'application/json'
           },
           body: JSON.stringify({
             amount: amount.toFixed(2),
@@ -1235,6 +1218,7 @@ app.post('/api/votes/prepare',
             fee_charge_mode: 'ADD_ON',
             metadata: {
               vote_id: String(vote.id),
+              competition_id: String(candidate.competition_id),
               candidate_id: String(candidateId),
               voter_name: voterName
             },
@@ -1251,8 +1235,7 @@ app.post('/api/votes/prepare',
 
       if (!paymentResponse.ok) {
         throw new Error(
-          session.message || session.error ||
-          'SASPAY a refusé le paiement'
+          session.message || session.error || 'SASPAY a refusé le paiement'
         );
       }
 
@@ -1275,7 +1258,6 @@ app.post('/api/votes/prepare',
         vote,
         checkout_url: checkoutUrl
       });
-
     } catch (error) {
       await pool.query(`
         UPDATE vote_transactions
@@ -1284,15 +1266,12 @@ app.post('/api/votes/prepare',
       `, [vote.id]);
 
       console.error('SASPAY checkout error:', error.message);
-
       return res.status(502).json({
         error: 'Impossible de démarrer le paiement. Réessayez.'
       });
     }
   })
 );
-
-
 
 app.get('/api/votes/my', authenticate,
   asyncHandler(async (req, res) => {
