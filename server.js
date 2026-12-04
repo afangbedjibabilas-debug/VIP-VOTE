@@ -162,9 +162,10 @@ async function initializeDatabase() {
       ADD COLUMN IF NOT EXISTS jury_locked BOOLEAN NOT NULL DEFAULT FALSE;
 
     ALTER TABLE vote_transactions
-      ADD COLUMN IF NOT EXISTS competition_id BIGINT
-        REFERENCES competitions(id),
-      ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;
+  ADD COLUMN IF NOT EXISTS competition_id BIGINT
+    REFERENCES competitions(id),
+  ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS voter_name VARCHAR(120);
 
     ALTER TABLE jury_scores
       ADD COLUMN IF NOT EXISTS phase VARCHAR(10) NOT NULL DEFAULT 'after',
