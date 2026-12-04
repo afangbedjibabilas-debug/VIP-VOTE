@@ -407,13 +407,13 @@ function renderCategoryRankings(rows){
   groups.get(key).push(row);
  });
  groups.forEach((items,key)=>{
-  items.sort((a,b)=>Number(b.public_votes||0)-Number(a.public_votes||0)||Number(b.jury_points||0)-Number(a.jury_points||0));
+  items.sort((a,b)=>Number(b.total_votes||0)-Number(a.total_votes||0));
   const target=document.getElementById("category-ranking-"+key);
   if(!target)return;
   target.innerHTML=items.map((x,i)=>`
    <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line)">
-    <div><strong>${i+1}. ${esc(x.candidate_name||x.name||"Candidat")}</strong><div class="small muted">${Number(x.jury_points||0)} point(s) du jury</div></div>
-    <strong>${Number(x.public_votes||0).toLocaleString("fr-FR")} vote(s)</strong>
+    <div><strong>${i+1}. ${esc(x.candidate_name||x.name||"Candidat")}</strong></div>
+    <strong>${Number(x.total_votes||0).toLocaleString("fr-FR")} vote(s)</strong>
    </div>
   `).join("")||"<p>Aucun candidat classé.</p>";
  });
@@ -528,12 +528,12 @@ async function showResults(id){
   });
   let html=`<h2>Classement de la compétition</h2><button class="btn secondary" onclick="loadResults()">Retour aux compétitions</button>`;
   groups.forEach(group=>{
-   group.items.sort((a,b)=>Number(b.public_votes||0)-Number(a.public_votes||0)||Number(b.jury_points||0)-Number(a.jury_points||0));
+   group.items.sort((a,b)=>Number(b.total_votes||0)-Number(a.total_votes||0));
    html+=`<div class="card"><h3>Classement — ${esc(group.name)}</h3>`;
    html+=group.items.map((x,i)=>`
     <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line)">
-     <div><strong>${i+1}. ${esc(x.candidate_name||x.name||"Candidat")}</strong><div class="small muted">${Number(x.jury_points||0)} point(s) du jury</div></div>
-     <strong>${Number(x.public_votes||0).toLocaleString("fr-FR")} vote(s)</strong>
+     <div><strong>${i+1}. ${esc(x.candidate_name||x.name||"Candidat")}</strong></div>
+     <strong>${Number(x.total_votes||0).toLocaleString("fr-FR")} vote(s)</strong>
     </div>
    `).join("");
    html+="</div>";
@@ -701,6 +701,9 @@ async function manageCompetition(id){
      <label><input style="width:auto" type="checkbox" name="public"> Points publics après verrouillage</label><br>
      <button class="btn">Enregistrer</button>
     </form>
+    <h3>Points du jury par candidat</h3>
+    <p class="small muted">Seuls les organisateurs autorisés et les administrateurs peuvent consulter et modifier ces points. La valeur saisie remplace l'ancienne valeur.</p>
+    <div id="organizerJuryPoints">Chargement des candidats...</div>
    </div>`;
 
   document.getElementById("categoryForm").addEventListener("submit",async ev=>{
@@ -805,7 +808,40 @@ async function manageCompetition(id){
     message("Paramètres du jury enregistrés.");
    }catch(err){message(err.message,true)}
   });
+  await loadOrganizerJuryPoints(id);
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+}
+
+async function loadOrganizerJuryPoints(competitionId){
+ const box=document.getElementById("organizerJuryPoints");
+ if(!box)return;
+ box.textContent="Chargement des candidats...";
+ try{
+  const r=await api("/api/organizer/competitions/"+encodeURIComponent(competitionId)+"/jury-points");
+  const candidates=r.candidates||[];
+  box.innerHTML=candidates.map(c=>`
+   <div class="card">
+    <strong>${esc(c.candidate_name)}</strong>
+    <div class="small muted">${esc(c.category_name)}</div>
+    <label>Points du jury</label>
+    <input type="number" min="0" max="100000000" step="0.01" id="jury-points-${esc(c.candidate_id)}" value="${Number(c.jury_points||0)}">
+    <button class="btn secondary" onclick="saveOrganizerJuryPoints('${esc(c.candidate_id)}','${esc(competitionId)}')">Enregistrer les points</button>
+   </div>
+  `).join("")||"<p>Aucun candidat dans cette compétition.</p>";
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+}
+
+async function saveOrganizerJuryPoints(candidateId,competitionId){
+ const input=document.getElementById("jury-points-"+candidateId);
+ const points=Number(input?.value);
+ if(!Number.isFinite(points)||points<0){message("Saisissez un nombre de points valide.",true);return}
+ try{
+  await api("/api/organizer/candidates/"+encodeURIComponent(candidateId)+"/jury-points",{
+   method:"PATCH",body:JSON.stringify({points})
+  });
+  message("Points du jury enregistrés. Le classement sera actualisé automatiquement.");
+  await loadOrganizerJuryPoints(competitionId);
+ }catch(err){message(err.message,true)}
 }
 
 async function loadAdmin(){
