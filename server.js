@@ -475,9 +475,6 @@ async function initializeDatabase() {
       ON vote_transactions(candidate_id);
     CREATE INDEX IF NOT EXISTS idx_votes_status
       ON vote_transactions(status);
-    CREATE INDEX IF NOT EXISTS idx_votes_provider_transaction
-      ON vote_transactions(provider_transaction_id)
-      WHERE provider_transaction_id IS NOT NULL;
   `);
 
   await pool.query(`
@@ -525,6 +522,14 @@ async function initializeDatabase() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+
+  // La colonne est maintenant présente : on peut créer son index.
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_votes_provider_transaction
+      ON vote_transactions(provider_transaction_id)
+      WHERE provider_transaction_id IS NOT NULL;
+  `);
+
 // Mise à jour des conditions générales
 await pool.query(`
   ALTER TABLE users
