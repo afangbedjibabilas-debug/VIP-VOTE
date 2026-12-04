@@ -67,13 +67,105 @@ const authLimiter = rateLimit({
   standardHeaders: 'draft-7',
   legacyHeaders: false
 });
-// WEBHOOK SASPAY : CONFIRMATION AUTOMATIQUE DES VOTES
+// WEBHOOK SASPAY : CONFIRMATION AUTOMATIQUE ET SÉCURISÉE DES VOTES
 const asyncHandler = fn => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
+/*
+ * SASPAY envoie l'identifiant de transaction (data.id) et sa référence
+ * (data.reference). L'identifiant de session checkout enregistré à la
+ * création peut être différent. Si les métadonnées ne sont pas renvoyées,
+ * on rapproche la notification en vérifiant les sessions checkout pending
+ * auprès de SASPAY. On ne crédite jamais un vote sur une simple ressemblance
+ * de montant, d'e-mail ou d'heure.
+ */
+async function findVoteFromSaspayWebhook(data) {
+  const metadata = data.metadata || data.meta_data || {};
+  const rawVoteId = metadata.vote_id ?? metadata.VOTE_ID ??
+    metadata.voteId ?? metadata.vote?.id;
+  if (rawVoteId != null && /^\d+$/.test(String(rawVoteId))) {
+    const result = await pool.query(
+      `SELECT id FROM vote_transactions WHERE id = $1 LIMIT 1`,
+      [String(rawVoteId)]
+    );
+    if (result.rows.length) return result.rows[0].id;
+  }
+
+  const ids = [data.id, data.reference]
+    .filter(value => value !== undefined && value !== null && String(value).trim())
+    .map(value => String(value).trim());
+
+  if (ids.length) {
+    const direct = await pool.query(`
+      SELECT id
+      FROM vote_transactions
+      WHERE provider_transaction_id = ANY($1::text[])
+         OR provider_reference = ANY($1::text[])
+      ORDER BY created_at DESC
+      LIMIT 1
+    `, [ids]);
+    if (direct.rows.length) return direct.rows[0].id;
+  }
+
+  // Rapprochement sûr via l'endpoint officiel de statut de session checkout.
+  const apiKey = process.env.SASPAY_API_KEY;
+  if (!apiKey) return null;
+
+  const baseUrl = (
+    process.env.SASPAY_BASE_URL || 'https://api.saspay.me/api/v1'
+  ).replace(/\/+$/, '');
+
+  const pending = await pool.query(`
+    SELECT id, provider_reference
+    FROM vote_transactions
+    WHERE status = 'pending'
+      AND payment_provider = 'SASPAY'
+      AND provider_reference IS NOT NULL
+      AND created_at >= NOW() - INTERVAL '48 hours'
+    ORDER BY created_at DESC
+    LIMIT 20
+  `);
+
+  const checks = await Promise.allSettled(pending.rows.map(async candidate => {
+    const response = await fetch(
+      `${baseUrl}/checkout-sessions/${encodeURIComponent(candidate.provider_reference)}/status/`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json'
+        },
+        signal: AbortSignal.timeout(8000)
+      }
+    );
+    if (!response.ok) return null;
+
+    const payload = await response.json();
+    const session = payload.data || payload;
+    const transactionId = String(session.transaction_id || '');
+    const transactionReference = String(session.transaction_reference || '');
+
+    if (
+      (data.id && transactionId === String(data.id)) ||
+      (data.reference && transactionReference === String(data.reference))
+    ) {
+      return candidate.id;
+    }
+    return null;
+  }));
+
+  for (const check of checks) {
+    if (check.status === 'fulfilled' && check.value) return check.value;
+    if (check.status === 'rejected') {
+      console.warn('VOTIFY : rapprochement SASPAY impossible :', check.reason?.message);
+    }
+  }
+
+  return null;
+}
+
 app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
   const secret = process.env.SASPAY_WEBHOOK_SECRET;
-
   if (!secret) {
     console.error('SASPAY_WEBHOOK_SECRET manquant');
     return res.status(503).json({ error: 'Webhook non configuré' });
@@ -85,7 +177,7 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
   const rawBody = req.rawBody;
 
   if (!rawBody || !/^\d+$/.test(timestamp) ||
-      !/^[a-f0-9]{64}$/.test(signature)) {
+      !/^[a-f0-9]{64}$/i.test(signature)) {
     return res.status(400).json({ error: 'En-têtes webhook invalides' });
   }
 
@@ -99,7 +191,7 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
     .update(`${timestamp}.${rawBody}`)
     .digest('hex');
 
-  const receivedBuffer = Buffer.from(signature, 'hex');
+  const receivedBuffer = Buffer.from(signature.toLowerCase(), 'hex');
   const expectedBuffer = Buffer.from(expected, 'hex');
 
   if (
@@ -112,7 +204,7 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
   const event = req.body?.event;
   const data = req.body?.data;
 
-  if (!event || event !== headerEvent || !data) {
+  if (!event || event !== headerEvent || !data || typeof data !== 'object') {
     return res.status(400).json({ error: 'Événement invalide' });
   }
 
@@ -128,103 +220,79 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
     return res.status(200).json({ received: true, ignored: true });
   }
 
-  if (data.type && data.type !== 'PAIEMENT') {
+  if (data.type && String(data.type).toUpperCase() !== 'PAIEMENT') {
     return res.status(200).json({ received: true, ignored: true });
   }
 
-  const providerId = String(data.id || '');
-  const providerReference = String(data.reference || '');
-
-  // SASPAY peut transmettre les métadonnées avec des clés en majuscules.
+  const providerId = data.id == null ? '' : String(data.id);
+  const providerReference = data.reference == null ? '' : String(data.reference);
   const metadata = data.metadata || data.meta_data || {};
-
-  const rawVoteId = metadata.vote_id ?? metadata.VOTE_ID;
   const rawCandidateId = metadata.candidate_id ?? metadata.CANDIDATE_ID;
   const rawCompetitionId = metadata.competition_id ?? metadata.COMPETITION_ID;
-
-  const voteId = rawVoteId == null ? '' : String(rawVoteId);
   const candidateId = rawCandidateId == null ? '' : String(rawCandidateId);
   const competitionId = rawCompetitionId == null ? '' : String(rawCompetitionId);
 
   if (
-    (voteId && !/^\d+$/.test(voteId)) ||
     (candidateId && !/^\d+$/.test(candidateId)) ||
     (competitionId && !/^\d+$/.test(competitionId))
   ) {
     return res.status(400).json({ error: 'Métadonnées de vote invalides' });
   }
 
-  if (!voteId && !providerId && !providerReference) {
-    return res.status(400).json({
-      error: 'Référence de transaction absente'
+  if (!providerId && !providerReference && metadata.vote_id == null &&
+      metadata.VOTE_ID == null && metadata.voteId == null) {
+    return res.status(400).json({ error: 'Référence de transaction absente' });
+  }
+
+  const matchedVoteId = await findVoteFromSaspayWebhook(data);
+  if (!matchedVoteId) {
+    console.error('Vote introuvable pour notification SASPAY', {
+      providerId,
+      providerReference,
+      event,
+      metadataKeys: Object.keys(metadata || {})
+    });
+    // 503 demande à SASPAY de réessayer au lieu de perdre la notification.
+    return res.status(503).json({
+      error: 'Vote correspondant introuvable : nouvelle tentative nécessaire'
     });
   }
 
   const client = await pool.connect();
-
   try {
     await client.query('BEGIN');
 
-    // Priorité au vote_id transmis dans les métadonnées SASPAY.
-    // Les références sont utilisées uniquement si vote_id est absent.
     const voteResult = await client.query(`
-      SELECT id, candidate_id, competition_id,
-             quantity, amount, currency, status
+      SELECT id, candidate_id, competition_id, quantity,
+             amount, currency, status
       FROM vote_transactions
-      WHERE (
-        ($1::bigint IS NOT NULL AND id = $1::bigint)
-        OR
-        ($1::bigint IS NULL AND (
-          provider_reference = $2
-          OR provider_reference = $3
-        ))
-      )
+      WHERE id = $1
       FOR UPDATE
-    `, [
-      voteId || null,
-      providerId || null,
-      providerReference || null
-    ]);
+    `, [matchedVoteId]);
 
     if (!voteResult.rows.length) {
       await client.query('ROLLBACK');
-
-      console.error('Vote introuvable pour notification SASPAY', {
-        voteId,
-        providerId,
-        providerReference
-      });
-
-      return res.status(404).json({
-        error: 'Vote correspondant introuvable'
-      });
+      return res.status(404).json({ error: 'Vote correspondant introuvable' });
     }
 
     const vote = voteResult.rows[0];
 
-    // Vérification des métadonnées pour éviter d'attribuer
-    // un paiement au mauvais candidat ou à la mauvaise compétition.
     if (
       (candidateId && String(vote.candidate_id) !== candidateId) ||
       (competitionId && String(vote.competition_id) !== competitionId)
     ) {
       await client.query('ROLLBACK');
-
       console.error('Métadonnées SASPAY non conformes', {
-        voteId: vote.id,
-        candidateId,
-        competitionId
+        voteId: vote.id, candidateId, competitionId
       });
-
       return res.status(400).json({
         error: 'Les identifiants du vote ne correspondent pas'
       });
     }
 
-    // Protection contre les notifications répétées.
     if (vote.status === 'confirmed') {
+      // Une notification répétée ne doit jamais recompter le vote.
       await client.query('COMMIT');
-
       return res.status(200).json({
         received: true,
         already_confirmed: true,
@@ -234,8 +302,11 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
 
     if (vote.status !== 'pending') {
       await client.query('ROLLBACK');
-      return res.status(409).json({
-        error: 'Transaction non éligible'
+      return res.status(200).json({
+        received: true,
+        ignored: true,
+        reason: 'Transaction déjà terminée',
+        vote_id: vote.id
       });
     }
 
@@ -243,49 +314,50 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
       const paidAmount = Number(data.amount);
       const expectedAmount = Number(vote.amount);
       const paidCurrency = String(data.currency || '').toUpperCase();
+      const providerStatus = String(data.status || '').toUpperCase();
 
       if (
-        data.status !== 'SUCCESS' ||
+        providerStatus !== 'SUCCESS' ||
         !Number.isFinite(paidAmount) ||
-        paidAmount.toFixed(2) !== expectedAmount.toFixed(2) ||
+        !Number.isFinite(expectedAmount) ||
+        Math.abs(paidAmount - expectedAmount) > 0.01 ||
         paidCurrency !== String(vote.currency).toUpperCase()
       ) {
         await client.query('ROLLBACK');
-
-        console.error('Montant ou devise SASPAY non conforme', {
+        console.error('Montant, statut ou devise SASPAY non conforme', {
           voteId: vote.id,
+          providerStatus,
           paidAmount: data.amount,
           expectedAmount: vote.amount,
           paidCurrency,
           expectedCurrency: vote.currency
         });
-
-        return res.status(400).json({
-          error: 'Paiement non conforme'
-        });
+        return res.status(400).json({ error: 'Paiement non conforme' });
       }
+
+      const chargedAmount = Number(data.charged ?? data.amount);
+      const netAmount = Number(data.net_amount ?? data.amount);
+      const safeCharged = Number.isFinite(chargedAmount) ? chargedAmount : paidAmount;
+      const safeNet = Number.isFinite(netAmount) ? netAmount : paidAmount;
 
       const update = await client.query(`
         UPDATE vote_transactions
         SET status = 'confirmed',
-            confirmed_at = NOW()
+            confirmed_at = COALESCE(confirmed_at, NOW()),
+            provider_transaction_id = COALESCE(NULLIF($2, ''), provider_transaction_id),
+            charged_amount = $3,
+            net_amount = $4
         WHERE id = $1 AND status = 'pending'
         RETURNING id, candidate_id, competition_id, quantity
-      `, [vote.id]);
+      `, [vote.id, providerId, safeCharged, safeNet]);
 
       if (!update.rows.length) {
         await client.query('ROLLBACK');
-
-        return res.status(409).json({
-          error: 'Vote déjà traité'
-        });
+        return res.status(409).json({ error: 'Vote déjà traité' });
       }
 
       await client.query('COMMIT');
-
-      console.log(
-        `Vote confirmé : transaction ${vote.id}, ${vote.quantity} voix`
-      );
+      console.log(`Vote confirmé : transaction ${vote.id}, ${vote.quantity} voix`);
 
       return res.status(200).json({
         received: true,
@@ -299,18 +371,17 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
 
     await client.query(`
       UPDATE vote_transactions
-      SET status = 'failed'
+      SET status = 'failed',
+          provider_transaction_id = COALESCE(NULLIF($2, ''), provider_transaction_id)
       WHERE id = $1 AND status = 'pending'
-    `, [vote.id]);
+    `, [vote.id, providerId]);
 
     await client.query('COMMIT');
-
     return res.status(200).json({
       received: true,
       failed: true,
       vote_id: vote.id
     });
-
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -318,7 +389,6 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
     client.release();
   }
 }));
-
 
 
 const clean = value => String(value || '').trim();
@@ -405,6 +475,9 @@ async function initializeDatabase() {
       ON vote_transactions(candidate_id);
     CREATE INDEX IF NOT EXISTS idx_votes_status
       ON vote_transactions(status);
+    CREATE INDEX IF NOT EXISTS idx_votes_provider_transaction
+      ON vote_transactions(provider_transaction_id)
+      WHERE provider_transaction_id IS NOT NULL;
   `);
 
   await pool.query(`
@@ -422,7 +495,10 @@ async function initializeDatabase() {
     REFERENCES competitions(id),
   ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS voter_name VARCHAR(120),
-  ADD COLUMN IF NOT EXISTS voter_email VARCHAR(254);
+  ADD COLUMN IF NOT EXISTS voter_email VARCHAR(254),
+  ADD COLUMN IF NOT EXISTS provider_transaction_id VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS charged_amount NUMERIC(18,2),
+  ADD COLUMN IF NOT EXISTS net_amount NUMERIC(18,2);
 
     ALTER TABLE jury_scores
       ADD COLUMN IF NOT EXISTS phase VARCHAR(10) NOT NULL DEFAULT 'after',
