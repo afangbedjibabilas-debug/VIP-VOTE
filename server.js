@@ -175,6 +175,13 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       UNIQUE (jury_id, competition_id)
     );
+
+    CREATE TABLE IF NOT EXISTS organizer_jury_points (
+      candidate_id BIGINT PRIMARY KEY REFERENCES candidates(id) ON DELETE CASCADE,
+      points NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (points >= 0),
+      updated_by BIGINT REFERENCES users(id),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 
   if (process.env.ADMIN_EMAIL) {
@@ -418,7 +425,7 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
   }
 
   const competition = await pool.query(`
-    SELECT c.id, c.organizer_id, c.title, c.description, c.country,
+    SELECT c.id, c.title, c.description, c.country,
            c.start_at, c.end_at, c.status, c.vote_price, c.currency,
            c.jury_enabled, c.jury_public, c.jury_locked,
            u.full_name AS organizer_name
@@ -493,6 +500,60 @@ app.get('/api/organizer/competitions/:id', authenticate,
     res.json({ competition, categories: categories.rows });
   })
 );
+// POINTS DU JURY AJOUTÉS PAR L'ORGANISATEUR / ADMINISTRATEUR
+app.get('/api/organizer/competitions/:id/jury-points', authenticate,
+  allowRoles('organizer', 'admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({ error: 'Identifiant invalide' });
+    }
+    const competition = await canManageCompetition(req, req.params.id);
+    if (competition === null) return res.status(404).json({ error: 'Compétition introuvable' });
+    if (competition === false) return res.status(403).json({ error: 'Accès refusé' });
+
+    const result = await pool.query(`
+      SELECT ca.id AS candidate_id, ca.name AS candidate_name,
+             cat.id AS category_id, cat.name AS category_name,
+             COALESCE(p.points, 0)::numeric AS jury_points
+      FROM categories cat
+      JOIN candidates ca ON ca.category_id = cat.id
+      LEFT JOIN organizer_jury_points p ON p.candidate_id = ca.id
+      WHERE cat.competition_id = $1
+      ORDER BY cat.id, ca.name
+    `, [req.params.id]);
+    res.json({ candidates: result.rows });
+  })
+);
+
+app.patch('/api/organizer/candidates/:id/jury-points', authenticate,
+  allowRoles('organizer', 'admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({ error: 'Identifiant invalide' });
+    }
+    const points = Number(req.body.points);
+    if (!Number.isFinite(points) || points < 0 || points > 100000000) {
+      return res.status(400).json({ error: 'Nombre de points invalide' });
+    }
+    const candidate = await getCandidate(req.params.id);
+    if (!candidate) return res.status(404).json({ error: 'Candidat introuvable' });
+    const competition = await canManageCompetition(req, candidate.competition_id);
+    if (competition === null) return res.status(404).json({ error: 'Compétition introuvable' });
+    if (competition === false) return res.status(403).json({ error: 'Accès refusé' });
+
+    const result = await pool.query(`
+      INSERT INTO organizer_jury_points (candidate_id, points, updated_by, updated_at)
+      VALUES ($1, $2, $3, NOW())
+      ON CONFLICT (candidate_id)
+      DO UPDATE SET points = EXCLUDED.points,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = NOW()
+      RETURNING candidate_id, points, updated_at
+    `, [req.params.id, points, req.user.id]);
+    res.json({ message: 'Points du jury enregistrés', jury: result.rows[0] });
+  })
+);
+
 // RÉSULTATS
 app.get('/api/competitions/:id/results', asyncHandler(async (req, res) => {
   if (!validId(req.params.id)) {
@@ -507,11 +568,11 @@ app.get('/api/competitions/:id/results', asyncHandler(async (req, res) => {
   const result = await pool.query(`
     SELECT cat.id AS category_id, cat.name AS category_name,
            ca.id AS candidate_id, ca.name AS candidate_name,
-           COALESCE(v.votes, 0)::bigint AS public_votes,
-           CASE WHEN $2::boolean
-             THEN COALESCE(j.points, 0)
-             ELSE 0
-           END AS jury_points
+           (
+             COALESCE(v.votes, 0) +
+             COALESCE(j.points, 0) +
+             COALESCE(m.points, 0)
+           )::numeric AS total_votes
     FROM categories cat
     JOIN candidates ca ON ca.category_id = cat.id
     LEFT JOIN (
@@ -525,9 +586,10 @@ app.get('/api/competitions/:id/results', asyncHandler(async (req, res) => {
       FROM jury_scores
       GROUP BY candidate_id
     ) j ON j.candidate_id = ca.id
+    LEFT JOIN organizer_jury_points m ON m.candidate_id = ca.id
     WHERE cat.competition_id = $1
-    ORDER BY cat.id, public_votes DESC, jury_points DESC
-  `, [req.params.id, comp.jury_public && comp.jury_locked]);
+    ORDER BY cat.id, total_votes DESC, ca.id ASC
+  `, [req.params.id]);
 
   res.json({ results: result.rows });
 }));
