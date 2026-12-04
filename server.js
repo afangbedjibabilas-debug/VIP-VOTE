@@ -10,6 +10,14 @@ const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
 const { Pool } = require('pg');
 
+// Nodemailer est facultatif tant que l'envoi Gmail n'est pas configuré.
+let nodemailer = null;
+try {
+  nodemailer = require('nodemailer');
+} catch {
+  console.warn('Nodemailer absent : les e-mails VOTIFY resteront désactivés.');
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -187,8 +195,23 @@ async function initializeDatabase() {
 await pool.query(`
   ALTER TABLE users
   ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS terms_version VARCHAR(20)
+  ADD COLUMN IF NOT EXISTS terms_version VARCHAR(20),
+  ADD COLUMN IF NOT EXISTS organizer_request_status VARCHAR(20) NOT NULL DEFAULT 'none',
+  ADD COLUMN IF NOT EXISTS organizer_requested_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS organizer_reviewed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS organizer_reviewed_by BIGINT REFERENCES users(id)
 `);
+
+  // Valeurs autorisées pour le suivi des demandes organisateur.
+  await pool.query(`
+    ALTER TABLE users
+    DROP CONSTRAINT IF EXISTS users_organizer_request_status_check;
+    ALTER TABLE users
+    ADD CONSTRAINT users_organizer_request_status_check
+    CHECK (organizer_request_status IN ('none', 'pending', 'approved', 'rejected'));
+    CREATE INDEX IF NOT EXISTS idx_users_organizer_requests
+      ON users(organizer_request_status, organizer_requested_at DESC);
+  `);
   if (process.env.ADMIN_EMAIL) {
     await pool.query(
       `UPDATE users SET role = 'admin', updated_at = NOW()
@@ -227,7 +250,8 @@ const authenticate = asyncHandler(async (req, res, next) => {
 
   const result = await pool.query(
     `SELECT id, full_name, email, role, country,
-            preferred_language, status
+            preferred_language, status,
+            organizer_request_status, organizer_requested_at
      FROM users WHERE id = $1`,
     [payload.sub]
   );
@@ -362,7 +386,8 @@ app.post('/api/auth/login', authLimiter,
 
     const result = await pool.query(
       `SELECT id, full_name, email, password_hash, role,
-              country, preferred_language, status
+              country, preferred_language, status,
+              organizer_request_status, organizer_requested_at
        FROM users WHERE email = $1`,
       [email]
     );
@@ -389,23 +414,176 @@ app.get('/api/auth/me', authenticate, (req, res) => {
   res.json({ user: req.user });
 });
 
-// DEVENIR ORGANISATEUR
+// E-MAILS ORGANISATEUR : ACTIVÉS APRÈS CONFIGURATION SMTP GMAIL
+async function sendOrganizerEmail(user, decision) {
+  const smtpReady = Boolean(
+    nodemailer &&
+    process.env.SMTP_USER &&
+    process.env.SMTP_PASS
+  );
+
+  if (!smtpReady) {
+    console.warn(
+      `E-mail organisateur non envoyé à ${user.email} : SMTP/Nodemailer non configuré.`
+    );
+    return false;
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: Number(process.env.SMTP_PORT || 465),
+    secure: String(process.env.SMTP_SECURE || 'true') === 'true',
+    auth: {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS
+    }
+  });
+
+  const from = process.env.MAIL_FROM || `VOTIFY <${process.env.SMTP_USER}>`;
+  let subject;
+  let text;
+  let html;
+
+  if (decision === 'pending') {
+    subject = 'Votre inscription VOTIFY est en attente de validation';
+    text = `Bonjour ${user.full_name},
+
+Nous vous remercions pour votre demande d'accès à l'espace organisateur de VOTIFY.
+
+Votre demande a bien été reçue et est actuellement en cours d'examen par l'administration de VIP CLASSIC BUSINES SARL U.
+
+Nous vous invitons à patienter. Vous recevrez un nouvel e-mail dès qu'une décision officielle aura été prise.
+
+Cordialement,
+L'équipe VOTIFY
+VIP CLASSIC BUSINES SARL U`;
+    html = `<p>Bonjour ${escapeHtml(user.full_name)},</p>
+      <p>Nous vous remercions pour votre demande d'accès à l'espace organisateur de VOTIFY.</p>
+      <p>Votre demande a bien été reçue et est actuellement <strong>en cours d'examen</strong> par l'administration de VIP CLASSIC BUSINES SARL U.</p>
+      <p>Nous vous invitons à patienter. Vous recevrez un nouvel e-mail dès qu'une décision officielle aura été prise.</p>
+      <p>Cordialement,<br>L'équipe VOTIFY<br>VIP CLASSIC BUSINES SARL U</p>`;
+  } else if (decision === 'approved') {
+    subject = 'Votre demande organisateur VOTIFY a été approuvée';
+    text = `Bonjour ${user.full_name},
+
+Bonne nouvelle : votre demande pour devenir organisateur sur VOTIFY a été approuvée par VIP CLASSIC BUSINES SARL U.
+
+Votre accès à l'espace organisateur est maintenant activé. Vous pouvez vous connecter à VOTIFY pour commencer.
+
+Cordialement,
+L'équipe VOTIFY`;
+    html = `<p>Bonjour ${escapeHtml(user.full_name)},</p>
+      <p>Bonne nouvelle : votre demande pour devenir organisateur sur VOTIFY a été <strong>approuvée</strong> par VIP CLASSIC BUSINES SARL U.</p>
+      <p>Votre accès à l'espace organisateur est maintenant activé. Vous pouvez vous connecter à VOTIFY pour commencer.</p>
+      <p>Cordialement,<br>L'équipe VOTIFY</p>`;
+  } else {
+    subject = 'Mise à jour de votre demande organisateur VOTIFY';
+    text = `Bonjour ${user.full_name},
+
+Après examen par VIP CLASSIC BUSINES SARL U, votre demande pour devenir organisateur sur VOTIFY n'a pas été approuvée.
+
+Votre compte membre reste actif et vous pouvez continuer à utiliser les fonctionnalités accessibles aux membres.
+
+Cordialement,
+L'équipe VOTIFY`;
+    html = `<p>Bonjour ${escapeHtml(user.full_name)},</p>
+      <p>Après examen par VIP CLASSIC BUSINES SARL U, votre demande pour devenir organisateur sur VOTIFY n'a pas été approuvée.</p>
+      <p>Votre compte membre reste actif et vous pouvez continuer à utiliser les fonctionnalités accessibles aux membres.</p>
+      <p>Cordialement,<br>L'équipe VOTIFY</p>`;
+  }
+
+  await transporter.sendMail({
+    from,
+    to: user.email,
+    subject,
+    text,
+    html
+  });
+  return true;
+}
+
+function escapeHtml(value) {
+  return String(value || '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[character]);
+}
+
+// DEVENIR ORGANISATEUR : DEMANDE SOUMISE À VALIDATION ADMIN
 app.post('/api/auth/become-organizer', authenticate,
   asyncHandler(async (req, res) => {
-    if (!['voter', 'organizer'].includes(req.user.role)) {
+    if (req.user.role === 'organizer' || req.user.role === 'admin') {
+      return res.status(409).json({
+        error: 'Votre accès organisateur est déjà activé'
+      });
+    }
+
+    if (req.user.role !== 'voter') {
       return res.status(403).json({ error: 'Action non autorisée' });
     }
 
+    const current = await pool.query(
+      `SELECT organizer_request_status
+       FROM users WHERE id = $1`,
+      [req.user.id]
+    );
+
+    const requestStatus = current.rows[0]?.organizer_request_status || 'none';
+
+    if (requestStatus === 'pending') {
+      return res.status(409).json({
+        error: 'Votre demande est déjà en attente de validation'
+      });
+    }
+
     const result = await pool.query(`
-      UPDATE users SET role = 'organizer', updated_at = NOW()
-      WHERE id = $1
-      RETURNING id, full_name, email, role, country
+      UPDATE users
+      SET organizer_request_status = 'pending',
+          organizer_requested_at = NOW(),
+          organizer_reviewed_at = NULL,
+          organizer_reviewed_by = NULL,
+          updated_at = NOW()
+      WHERE id = $1 AND role = 'voter'
+      RETURNING id, full_name, email, role, country,
+                organizer_request_status, organizer_requested_at
     `, [req.user.id]);
 
-    res.json({
-      message: 'Espace organisateur activé',
-      user: result.rows[0]
+    if (!result.rows.length) {
+      return res.status(409).json({
+        error: 'Impossible de soumettre cette demande'
+      });
+    }
+
+    const user = result.rows[0];
+    let emailSent = false;
+
+    try {
+      emailSent = await sendOrganizerEmail(user, 'pending');
+    } catch (error) {
+      console.error('VOTIFY pending organizer email error:', error.message);
+    }
+
+    res.status(201).json({
+      message: 'Votre demande a été envoyée à l’administration. Veuillez patienter pendant son examen.',
+      user,
+      emailSent
     });
+  })
+);
+
+// STATUT DE LA DEMANDE ORGANISATEUR
+app.get('/api/auth/organizer-request', authenticate,
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      SELECT organizer_request_status, organizer_requested_at,
+             organizer_reviewed_at
+      FROM users WHERE id = $1
+    `, [req.user.id]);
+
+    res.json({ request: result.rows[0] || null });
   })
 );
 
@@ -1188,6 +1366,75 @@ app.get('/api/admin/overview', authenticate, allowRoles('admin'),
       users: users.rows[0],
       competitions: competitions.rows[0],
       votes: votes.rows[0]
+    });
+  })
+);
+
+
+// DEMANDES D'ACCÈS ORGANISATEUR EN ATTENTE
+app.get('/api/admin/organizer-requests', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      SELECT id, full_name, email, country, created_at,
+             organizer_request_status, organizer_requested_at
+      FROM users
+      WHERE organizer_request_status = 'pending'
+      ORDER BY organizer_requested_at ASC
+    `);
+    res.json({ requests: result.rows });
+  })
+);
+
+// APPROUVER OU REFUSER UNE DEMANDE ORGANISATEUR
+app.patch('/api/admin/organizer-requests/:id', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({ error: 'Identifiant invalide' });
+    }
+
+    const decision = req.body.decision;
+    if (!['approved', 'rejected'].includes(decision)) {
+      return res.status(400).json({
+        error: 'Décision invalide : utilisez approved ou rejected'
+      });
+    }
+
+    const result = await pool.query(`
+      UPDATE users
+      SET role = CASE WHEN $1 = 'approved' THEN 'organizer' ELSE role END,
+          organizer_request_status = $1,
+          organizer_reviewed_at = NOW(),
+          organizer_reviewed_by = $2,
+          updated_at = NOW()
+      WHERE id = $3
+        AND organizer_request_status = 'pending'
+        AND role = 'voter'
+      RETURNING id, full_name, email, role, country,
+                organizer_request_status, organizer_requested_at,
+                organizer_reviewed_at
+    `, [decision, req.user.id, req.params.id]);
+
+    if (!result.rows.length) {
+      return res.status(404).json({
+        error: 'Demande introuvable ou déjà traitée'
+      });
+    }
+
+    const user = result.rows[0];
+    let emailSent = false;
+
+    try {
+      emailSent = await sendOrganizerEmail(user, decision);
+    } catch (error) {
+      console.error('VOTIFY organizer decision email error:', error.message);
+    }
+
+    res.json({
+      message: decision === 'approved'
+        ? 'Demande approuvée. Accès organisateur activé.'
+        : 'Demande refusée. Le compte membre reste actif.',
+      user,
+      emailSent
     });
   })
 );
