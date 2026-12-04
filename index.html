@@ -431,7 +431,9 @@ async function openCompetition(id){
       <h3>${esc(k.name)}</h3>
       <p>${esc(k.biography||"")}</p>
       <div class="actions">
-       <button class="btn" onclick="showVotePanel('${esc(k.id)}',${Number(c.vote_price||0)},'${esc(c.currency||"XOF")}','${esc(k.name)}')">Voter</button>
+       ${c.status === "closed"
+  ? '<span class="badge">Votes clôturés</span>'
+  : `<button class="btn" onclick="showVotePanel('${esc(k.id)}',${Number(c.vote_price||0)},'${esc(c.currency||"XOF")}','${esc(k.name)}')">Voter</button>`}
        ${canShareCandidateLinks ? `<button class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(k.id)}','${esc(k.name)}')">Copier le lien du candidat</button>` : ""}
       </div>
       <div id="vote-panel-${esc(k.id)}"></div>
