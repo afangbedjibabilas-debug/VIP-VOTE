@@ -38,6 +38,10 @@ label{font-size:13px;font-weight:bold}
 .hidden{display:none!important}
 .notice{padding:12px;border-radius:9px;background:#eeeaff;color:#5142cf;margin:10px 0}
 .notice.error{background:#ffe8eb;color:#b62f48}
+.vote-panel{margin-top:16px;padding:16px;border:1px solid #e4e0ff;border-radius:14px;background:#f8f7ff}
+.vote-panel h4{margin:0 0 8px;font-size:18px}
+.vote-total{display:flex;justify-content:space-between;gap:10px;padding:12px;background:white;border-radius:10px;margin:10px 0;font-weight:bold}
+.vote-panel input{background:white}
 .tablewrap{overflow-x:auto}
 table{width:100%;border-collapse:collapse;min-width:600px}
 th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line);font-size:13px}
@@ -204,6 +208,7 @@ footer{text-align:center;padding:25px;color:var(--muted)}
 const API="https://votify-api-994g.onrender.com";
 let token=localStorage.getItem("votify_token")||"";
 let currentUser=null;
+let rankingRefreshTimer=null;
 
 function esc(v){
  return String(v??"").replace(/[&<>"']/g,c=>({
@@ -342,16 +347,14 @@ async function loadCompetitions(){
 
 async function openCompetition(id){
  page("detail");
+ if(rankingRefreshTimer){clearInterval(rankingRefreshTimer);rankingRefreshTimer=null;}
  const box=document.getElementById("detailContent");
  box.innerHTML="<p>Chargement...</p>";
  try{
   const r=await api("/api/competitions/"+encodeURIComponent(id));
   const c=r.competition||r;
   const categories=r.categories||c.categories||[];
-  const canShareCandidateLinks = !!currentUser && (
-   currentUser.role === "admin" ||
-   (currentUser.role === "organizer" && String(c.organizer_id) === String(currentUser.id))
-  );
+  const canShareCandidateLinks=!!currentUser && (currentUser.role==="admin" || (currentUser.role==="organizer" && String(c.organizer_id)===String(currentUser.id)));
   let html=`
    <div class="card">
     <span class="badge">${esc(c.status||"Compétition")}</span>
@@ -372,15 +375,22 @@ async function openCompetition(id){
       <h3>${esc(k.name)}</h3>
       <p>${esc(k.biography||"")}</p>
       <div class="actions">
-       <button class="btn" onclick="prepareVote('${esc(k.id)}')">Préparer un vote</button>
+       <button class="btn" onclick="showVotePanel('${esc(k.id)}',${Number(c.vote_price||0)},'${esc(c.currency||"XOF")}','${esc(k.name)}')">Voter</button>
        ${canShareCandidateLinks ? `<button class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(k.id)}','${esc(k.name)}')">Copier le lien du candidat</button>` : ""}
       </div>
+      <div id="vote-panel-${esc(k.id)}"></div>
      </article>`;
    });
    html+="</div>";
    if(!candidates.length)html+="<p>Aucun candidat dans cette catégorie.</p>";
+   html+=`<div class="card"><div class="sectionhead"><h3>Classement — ${esc(cat.name)}</h3><span class="badge">Actualisation automatique</span></div><div id="category-ranking-${esc(cat.id)}">Chargement du classement...</div></div>`;
   });
   box.innerHTML=html;
+  await refreshCompetitionRankings(id);
+  rankingRefreshTimer=setInterval(()=>{
+   if(!document.getElementById("detail")?.classList.contains("hidden")) refreshCompetitionRankings(id);
+   else {clearInterval(rankingRefreshTimer);rankingRefreshTimer=null;}
+  },15000);
   const sharedCandidate=new URLSearchParams(window.location.search).get("candidate");
   if(sharedCandidate){
    const target=document.getElementById("candidate-"+sharedCandidate);
@@ -389,6 +399,32 @@ async function openCompetition(id){
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
 }
 
+function renderCategoryRankings(rows){
+ const groups=new Map();
+ rows.forEach(row=>{
+  const key=String(row.category_id||"sans-categorie");
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(row);
+ });
+ groups.forEach((items,key)=>{
+  items.sort((a,b)=>Number(b.public_votes||0)-Number(a.public_votes||0)||Number(b.jury_points||0)-Number(a.jury_points||0));
+  const target=document.getElementById("category-ranking-"+key);
+  if(!target)return;
+  target.innerHTML=items.map((x,i)=>`
+   <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line)">
+    <div><strong>${i+1}. ${esc(x.candidate_name||x.name||"Candidat")}</strong><div class="small muted">${Number(x.jury_points||0)} point(s) du jury</div></div>
+    <strong>${Number(x.public_votes||0).toLocaleString("fr-FR")} vote(s)</strong>
+   </div>
+  `).join("")||"<p>Aucun candidat classé.</p>";
+ });
+}
+
+async function refreshCompetitionRankings(id){
+ try{
+  const r=await api("/api/competitions/"+encodeURIComponent(id)+"/results");
+  renderCategoryRankings(r.results||r.candidates||[]);
+ }catch(err){console.warn("Actualisation du classement impossible:",err.message)}
+}
 
 function candidateShareUrl(competitionId,candidateId){
  const url=new URL(window.location.href);
@@ -412,34 +448,54 @@ async function copyCandidateLink(competitionId,candidateId,candidateName){
  }
 }
 
-async function prepareVote(candidateId){
+function showVotePanel(candidateId, price, currency, candidateName){
+ const box=document.getElementById("vote-panel-"+candidateId);
+ if(!box)return;
  if(!token){
   message("Connectez-vous avant de voter.",true);
   page("login");
   return;
  }
+ box.innerHTML=`
+  <div class="vote-panel">
+   <h4>Voter pour ${esc(candidateName)}</h4>
+   <p class="muted small">Saisissez le nombre de voix que vous souhaitez attribuer.</p>
+   <label for="vote-quantity-${esc(candidateId)}">Nombre de votes</label>
+   <input id="vote-quantity-${esc(candidateId)}" type="number" min="1" max="10000" step="1" value="1" inputmode="numeric" oninput="updateVoteTotal('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
+   <div class="vote-total"><span>Total à payer</span><span id="vote-total-${esc(candidateId)}">${money(price,currency)}</span></div>
+   <button class="btn" id="vote-submit-${esc(candidateId)}" onclick="submitVote('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">Continuer vers le paiement</button>
+  </div>`;
+  updateVoteTotal(candidateId,price,currency);
+  box.scrollIntoView({behavior:"smooth",block:"nearest"});
+}
 
- const quantity=Number(prompt("Nombre de votes :","1"));
+function updateVoteTotal(candidateId, price, currency){
+ const input=document.getElementById("vote-quantity-"+candidateId);
+ const total=document.getElementById("vote-total-"+candidateId);
+ if(!input||!total)return;
+ const quantity=Number(input.value);
+ total.textContent=Number.isInteger(quantity)&&quantity>0&&quantity<=10000?money(quantity*price,currency):"Quantité invalide";
+}
 
- if(!Number.isInteger(quantity)||quantity<1){
-  message("Quantité invalide.",true);
+async function submitVote(candidateId, price, currency){
+ const input=document.getElementById("vote-quantity-"+candidateId);
+ const button=document.getElementById("vote-submit-"+candidateId);
+ const quantity=Number(input?.value);
+ if(!Number.isInteger(quantity)||quantity<1||quantity>10000){
+  message("Saisissez un nombre de votes valide (1 à 10 000).",true);
   return;
  }
-
+ if(button){button.disabled=true;button.textContent="Préparation du paiement...";}
  try{
   const result=await api("/api/votes/prepare",{
    method:"POST",
    body:JSON.stringify({candidateId,quantity})
   });
-
-  if(!result.checkout_url){
-   throw new Error("Lien de paiement introuvable.");
-  }
-
+  if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
   window.location.href=result.checkout_url;
-
  }catch(err){
   message(err.message,true);
+  if(button){button.disabled=false;button.textContent="Continuer vers le paiement";}
  }
 }
 
@@ -464,15 +520,25 @@ async function showResults(id){
  try{
   const r=await api("/api/competitions/"+encodeURIComponent(id)+"/results");
   const rows=r.results||r.candidates||[];
-  document.getElementById("resultsList").innerHTML=`
-   <h2>Résultats</h2>
-   ${rows.map((x,i)=>`
-    <div class="card">
-     <b>${i+1}. ${esc(x.candidate_name||x.name||"Candidat")}</b>
-     <p>Votes publics : ${Number(x.public_votes||0)}</p>
-     <p>Points du jury : ${Number(x.jury_points||0)}</p>
+  const groups=new Map();
+  rows.forEach(x=>{
+   const key=String(x.category_id||"sans-categorie");
+   if(!groups.has(key))groups.set(key,{name:x.category_name||"Catégorie",items:[]});
+   groups.get(key).items.push(x);
+  });
+  let html=`<h2>Classement de la compétition</h2><button class="btn secondary" onclick="loadResults()">Retour aux compétitions</button>`;
+  groups.forEach(group=>{
+   group.items.sort((a,b)=>Number(b.public_votes||0)-Number(a.public_votes||0)||Number(b.jury_points||0)-Number(a.jury_points||0));
+   html+=`<div class="card"><h3>Classement — ${esc(group.name)}</h3>`;
+   html+=group.items.map((x,i)=>`
+    <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line)">
+     <div><strong>${i+1}. ${esc(x.candidate_name||x.name||"Candidat")}</strong><div class="small muted">${Number(x.jury_points||0)} point(s) du jury</div></div>
+     <strong>${Number(x.public_votes||0).toLocaleString("fr-FR")} vote(s)</strong>
     </div>
-   `).join("")||"<p>Résultats non disponibles.</p>"}`;
+   `).join("");
+   html+="</div>";
+  });
+  document.getElementById("resultsList").innerHTML=html+(groups.size?"":"<p>Résultats non disponibles.</p>");
  }catch(err){message(err.message,true)}
 }
 
