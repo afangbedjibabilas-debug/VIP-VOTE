@@ -956,7 +956,68 @@ async function updateUser(id){
     message(err.message,true);
   }
 }
+async function loadAdminOrganizerRequests(){
+ const box=document.getElementById("adminOrganizerRequests");
+ box.innerHTML="Chargement des demandes...";
 
+ try{
+  const r=await api("/api/admin/organizer-requests");
+  const requests=Array.isArray(r)?r:(r.requests||[]);
+
+  if(!requests.length){
+   box.innerHTML="<p>Aucune demande en attente.</p>";
+   return;
+  }
+
+  box.innerHTML=`
+   <table>
+    <thead>
+     <tr>
+      <th>Nom</th>
+      <th>E-mail</th>
+      <th>Pays</th>
+      <th>Date de demande</th>
+      <th>Décision</th>
+     </tr>
+    </thead>
+    <tbody>
+     ${requests.map(u=>`
+      <tr>
+       <td>${esc(u.full_name||"")}</td>
+       <td>${esc(u.email||"")}</td>
+       <td>${esc(u.country||"")}</td>
+       <td>${fmtDate(u.organizer_requested_at)}</td>
+       <td>
+        <button class="btn" onclick="reviewOrganizerRequest('${esc(u.id)}','approved')">Valider</button>
+        <button class="btn red" onclick="reviewOrganizerRequest('${esc(u.id)}','rejected')">Refuser</button>
+       </td>
+      </tr>
+     `).join("")}
+    </tbody>
+   </table>`;
+ }catch(err){
+  box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
+ }
+}
+
+async function reviewOrganizerRequest(id,decision){
+ const action=decision==="approved"?"valider":"refuser";
+
+ if(!confirm("Voulez-vous vraiment "+action+" cette demande ?"))return;
+
+ try{
+  const r=await api("/api/admin/organizer-requests/"+encodeURIComponent(id),{
+   method:"PATCH",
+   body:JSON.stringify({decision})
+  });
+
+  message(r.message+(r.emailSent?" E-mail envoyé.":" E-mail non envoyé : configuration à vérifier."));
+  await loadAdminOrganizerRequests();
+  await loadAdminUsers();
+ }catch(err){
+  message(err.message,true);
+ }
+ }
 async function loadAdminCompetitions(){
   const box = document.getElementById("adminCompetitions");
   box.innerHTML = "Chargement...";
