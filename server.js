@@ -68,6 +68,8 @@ const authLimiter = rateLimit({
   legacyHeaders: false
 });
 // WEBHOOK SASPAY : CONFIRMATION AUTOMATIQUE DES VOTES
+const asyncHandler = fn => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
 app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
   const secret = process.env.SASPAY_WEBHOOK_SECRET;
 
@@ -238,8 +240,7 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
     client.release();
   }
 }));
-const asyncHandler = fn => (req, res, next) =>
-  Promise.resolve(fn(req, res, next)).catch(next);
+
 
 const clean = value => String(value || '').trim();
 const validId = value => /^\d+$/.test(String(value || ''));
