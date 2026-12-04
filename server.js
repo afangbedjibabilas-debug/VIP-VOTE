@@ -609,7 +609,7 @@ app.get('/api/competitions', asyncHandler(async (req, res) => {
            ) AS total_votes
     FROM competitions c
     JOIN users u ON u.id = c.organizer_id
-    WHERE c.status = 'published'
+    WHERE c.status IN ('published', 'closed')
     ORDER BY c.created_at DESC
   `);
 
