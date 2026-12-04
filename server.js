@@ -325,14 +325,19 @@ app.post('/api/auth/register', authLimiter,
 
     const hash = await bcrypt.hash(password, 12);
     const result = await pool.query(`
-      INSERT INTO users
-        (full_name, email, password_hash, country, preferred_language)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, full_name, email, role, country, preferred_language
-    `, [
-      clean(fullName), normalizedEmail, hash,
-      clean(country) || null, language === 'en' ? 'en' : 'fr'
-    ]);
+  INSERT INTO users
+    (full_name, email, password_hash, country, preferred_language,
+     terms_accepted_at, terms_version)
+  VALUES ($1, $2, $3, $4, $5, NOW(), '2026-12')
+  RETURNING id, full_name, email, role, country, preferred_language,
+            terms_accepted_at, terms_version
+`, [
+  clean(fullName),
+  normalizedEmail,
+  hash,
+  clean(country) || null,
+  language === 'en' ? 'en' : 'fr'
+]);
 
     const user = result.rows[0];
     res.status(201).json({
