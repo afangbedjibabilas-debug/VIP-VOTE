@@ -628,7 +628,7 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
            u.full_name AS organizer_name
     FROM competitions c
     JOIN users u ON u.id = c.organizer_id
-    WHERE c.id = $1 AND c.status = 'published'
+    WHERE c.id = $1 AND c.status IN ('published', 'closed')
   `, [req.params.id]);
 
   if (!competition.rows.length) {
