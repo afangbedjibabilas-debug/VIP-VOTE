@@ -133,8 +133,17 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
    </select>
    <label>Langue</label>
    <select name="language"><option value="fr">Français</option><option value="en">English</option></select>
-   <label>Mot de passe (10 caractères minimum)</label><input type="password" name="password" minlength="10" required>
-   <button class="btn">Créer mon compte</button>
+   <label>Mot de passe (10 caractères minimum)</label>
+<input type="password" name="password" minlength="10" required>
+
+<div style="margin:15px 0;line-height:1.6">
+  <label style="display:flex;align-items:flex-start;gap:9px">
+    <input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:5px">
+    <span>J'accepte les <a href="conditions.html" target="_blank">conditions générales d'utilisation</a> et les <a href="conditions.html" target="_blank">mentions légales</a> de VOTIFY.</span>
+  </label>
+</div>
+
+<button class="btn">Créer mon compte</button>
   </form>
  </div>
 </section>
