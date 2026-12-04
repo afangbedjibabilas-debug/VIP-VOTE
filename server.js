@@ -1569,7 +1569,7 @@ app.post('/api/votes/prepare', optionalAuthenticate,
             customer_email: voterEmail,
             customer_name: voterName,
             description: `Vote VOTIFY - ${quantity} voix`,
-            fee_charge_mode: 'ADD_ON',
+            fee_charge_mode: 'DEDUCTED',
             metadata: {
               vote_id: String(vote.id),
               competition_id: String(candidate.competition_id),
