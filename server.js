@@ -286,8 +286,17 @@ app.get('/api/health', asyncHandler(async (req, res) => {
 // INSCRIPTION
 app.post('/api/auth/register', authLimiter,
   asyncHandler(async (req, res) => {
-    const { fullName, email, password, country, language } = req.body;
-
+    const { fullName, email, password,
+  country, language, termsAccepted } = req.body;
+    if (
+  termsAccepted !== true &&
+  termsAccepted !== 'on' &&
+  termsAccepted !== 'true'
+) {
+  return res.status(400).json({
+    error: 'Vous devez accepter les conditions générales de VOTIFY.'
+  });
+    }
     if (!clean(fullName) || !clean(email) || !password) {
       return res.status(400).json({
         error: 'Nom, email et mot de passe obligatoires'
