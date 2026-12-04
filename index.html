@@ -648,11 +648,20 @@ async function loadOrganizer(){
 
 async function becomeOrganizer(){
  try{
-  await api("/api/auth/become-organizer",{method:"POST",body:JSON.stringify({})});
+  const r=await api("/api/auth/become-organizer",{
+   method:"POST",
+   body:JSON.stringify({})
+  });
+
   await refreshUser();
-  message("Espace organisateur activé.");
-  loadOrganizer();
- }catch(err){message(err.message,true)}
+
+  message(r.message || "Votre demande a été envoyée. Veuillez patienter pendant son examen.");
+
+  await loadOrganizer();
+
+ }catch(err){
+  message(err.message,true);
+ }
 }
 
 document.getElementById("createCompetitionForm").addEventListener("submit",async e=>{
