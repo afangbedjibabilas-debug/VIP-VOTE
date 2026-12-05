@@ -52,6 +52,11 @@ th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line);font-size
 th{color:var(--muted)}
 #toast{display:none;position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#171c35;color:white;padding:13px 18px;border-radius:10px;z-index:99;max-width:90%}
 footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13px}footer strong{font-family:"Sora",sans-serif;color:#4f3c88;letter-spacing:.04em}
+
+.public-competition-card h3{margin:0 0 15px;font-size:18px}
+.public-card-meta{display:flex;flex-direction:column;gap:10px;margin:0 0 17px}
+.public-meta-item{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:14px;font-weight:700}
+.public-meta-icon{width:25px;min-width:25px;text-align:center;font-size:19px;line-height:1}
 @media(max-width:600px){header{padding:10px 13px;gap:8px}.brand{min-width:0}.brand-emblem{width:52px;height:46px}.logo-name{font-size:20px}.brand-tagline{font-size:9px}nav{width:100%;gap:3px;justify-content:space-between}nav button{padding:8px 6px;font-size:11px}.hero{padding:30px 19px;border-radius:19px}main{padding:18px 13px 28px}.card{padding:16px;border-radius:16px}}
 </style>
 </head>
@@ -372,6 +377,39 @@ function logout(){
  page("home");
 }
 
+function countryFlag(country){
+ const key=String(country||"").trim().toLowerCase()
+  .normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+ const flags={
+  "togo":"🇹🇬","benin":"🇧🇯","ghana":"🇬🇭","nigeria":"🇳🇬",
+  "guinee":"🇬🇳","senegal":"🇸🇳","cote d'ivoire":"🇨🇮",
+  "cote d’ivoire":"🇨🇮","cameroun":"🇨🇲","burkina faso":"🇧🇫",
+  "mali":"🇲🇱","gabon":"🇬🇦","niger":"🇳🇪",
+  "republique democratique du congo":"🇨🇩","rdc":"🇨🇩",
+  "republique du congo":"🇨🇬","congo-brazzaville":"🇨🇬",
+  "autre":"🌍"
+ };
+ return flags[key]||"🌍";
+}
+
+function updatePublicCountdowns(){
+ document.querySelectorAll("[data-public-countdown]").forEach(el=>{
+  const end=new Date(el.dataset.endAt);
+  if(!el.dataset.endAt||isNaN(end.getTime())){
+   el.textContent="— J  — H  — M";
+   return;
+  }
+  const remaining=Math.max(0,end.getTime()-Date.now());
+  const totalMinutes=Math.floor(remaining/60000);
+  const days=Math.floor(totalMinutes/1440);
+  const hours=Math.floor((totalMinutes%1440)/60);
+  const minutes=totalMinutes%60;
+  el.textContent=`${days} J  ${hours} H  ${minutes} M`;
+ });
+}
+
+let publicCountdownTimer=null;
+
 async function loadCompetitions(){
  const home=document.getElementById("homeList");
  const all=document.getElementById("competitionList");
@@ -381,18 +419,30 @@ async function loadCompetitions(){
   const r=await api("/api/competitions");
   const list=Array.isArray(r)?r:(r.competitions||[]);
   const html=list.map(c=>`
-   <article class="card">
-    <span class="badge">${esc(c.status||"Publiée")}</span>
+   <article class="card public-competition-card">
     <h3>${esc(c.title)}</h3>
-    <p class="muted">${esc(c.country||"")}</p>
-    <p>${esc(c.description||"")}</p>
-    <p class="small">Candidats : ${Number(c.candidate_count||0)}</p>
-    <p class="small">Votes : ${Number(c.total_votes||0)}</p>
+    <div class="public-card-meta">
+     <div class="public-meta-item">
+      <span class="public-meta-icon" aria-hidden="true">🗓️</span>
+      <span data-public-countdown data-end-at="${esc(c.end_at||c.endAt||"")}">Calcul...</span>
+     </div>
+     <div class="public-meta-item">
+      <span class="public-meta-icon" aria-hidden="true">${countryFlag(c.country)}</span>
+      <span>${esc(c.country||"Pays non précisé")}</span>
+     </div>
+     <div class="public-meta-item">
+      <span class="public-meta-icon" aria-hidden="true">🎟️</span>
+      <span>${money(c.vote_price??c.votePrice,c.currency||"XOF")}</span>
+     </div>
+    </div>
     <button class="btn" onclick="openCompetition('${esc(c.id)}')">Voir la compétition</button>
    </article>
   `).join("")||"<p>Aucune compétition publiée.</p>";
   home.innerHTML=html;
   all.innerHTML=html;
+  updatePublicCountdowns();
+  if(publicCountdownTimer)clearInterval(publicCountdownTimer);
+  publicCountdownTimer=setInterval(updatePublicCountdowns,60000);
  }catch(err){
   home.innerHTML=all.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
  }
