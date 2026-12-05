@@ -312,33 +312,38 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
 
     if (event === 'transaction.success') {
       const paidAmount = Number(data.amount);
-      const expectedAmount = Number(vote.amount);
       const paidCurrency = String(data.currency || '').toUpperCase();
       const providerStatus = String(data.status || '').toUpperCase();
 
+      /*
+       * SASPAY peut convertir le montant de la devise de la compétition
+       * vers la devise locale du payeur (ex. XOF vers CDF, NGN, GHS...).
+       * On ne compare donc PAS data.amount/data.currency à vote.amount/vote.currency.
+       * Le webhook est déjà authentifié par signature HMAC et le vote est
+       * retrouvé par son vote_id / sa référence SASPAY.
+       */
       if (
         providerStatus !== 'SUCCESS' ||
         !Number.isFinite(paidAmount) ||
-        !Number.isFinite(expectedAmount) ||
-        Math.abs(paidAmount - expectedAmount) > 0.01 ||
-        paidCurrency !== String(vote.currency).toUpperCase()
+        paidAmount <= 0 ||
+        !/^[A-Z]{3}$/.test(paidCurrency)
       ) {
         await client.query('ROLLBACK');
-        console.error('Montant, statut ou devise SASPAY non conforme', {
+        console.error('Confirmation SASPAY invalide', {
           voteId: vote.id,
           providerStatus,
           paidAmount: data.amount,
-          expectedAmount: vote.amount,
-          paidCurrency,
-          expectedCurrency: vote.currency
+          paidCurrency
         });
-        return res.status(400).json({ error: 'Paiement non conforme' });
+        return res.status(400).json({ error: 'Confirmation de paiement invalide' });
       }
 
       const chargedAmount = Number(data.charged ?? data.amount);
       const netAmount = Number(data.net_amount ?? data.amount);
-      const safeCharged = Number.isFinite(chargedAmount) ? chargedAmount : paidAmount;
-      const safeNet = Number.isFinite(netAmount) ? netAmount : paidAmount;
+      const safeCharged = Number.isFinite(chargedAmount) && chargedAmount >= 0
+        ? chargedAmount : paidAmount;
+      const safeNet = Number.isFinite(netAmount) && netAmount >= 0
+        ? netAmount : paidAmount;
 
       const update = await client.query(`
         UPDATE vote_transactions
@@ -346,10 +351,11 @@ app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
             confirmed_at = COALESCE(confirmed_at, NOW()),
             provider_transaction_id = COALESCE(NULLIF($2, ''), provider_transaction_id),
             charged_amount = $3,
-            net_amount = $4
+            net_amount = $4,
+            charged_currency = $5
         WHERE id = $1 AND status = 'pending'
         RETURNING id, candidate_id, competition_id, quantity
-      `, [vote.id, providerId, safeCharged, safeNet]);
+      `, [vote.id, providerId, safeCharged, safeNet, paidCurrency]);
 
       if (!update.rows.length) {
         await client.query('ROLLBACK');
@@ -495,7 +501,8 @@ async function initializeDatabase() {
   ADD COLUMN IF NOT EXISTS voter_email VARCHAR(254),
   ADD COLUMN IF NOT EXISTS provider_transaction_id VARCHAR(255),
   ADD COLUMN IF NOT EXISTS charged_amount NUMERIC(18,2),
-  ADD COLUMN IF NOT EXISTS net_amount NUMERIC(18,2);
+  ADD COLUMN IF NOT EXISTS net_amount NUMERIC(18,2),
+  ADD COLUMN IF NOT EXISTS charged_currency VARCHAR(10);
 
     ALTER TABLE jury_scores
       ADD COLUMN IF NOT EXISTS phase VARCHAR(10) NOT NULL DEFAULT 'after',
