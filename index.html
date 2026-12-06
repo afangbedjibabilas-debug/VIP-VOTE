@@ -83,6 +83,30 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
 .public-meta-item{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:14px;font-weight:700}
 .public-meta-icon{width:25px;min-width:25px;text-align:center;font-size:19px;line-height:1}
 @media(max-width:600px){header{padding:10px 13px;gap:8px}.brand{min-width:0}.brand-emblem{width:52px;height:46px}.logo-name{font-size:20px}.brand-tagline{font-size:9px}.hero{padding:30px 19px;border-radius:19px}main{padding:18px 13px 28px}.card{padding:16px;border-radius:16px}.bottom-nav-item{font-size:9px}.bottom-nav-item .nav-icon{font-size:20px}}
+
+/* Tableau de bord privé des organisateurs */
+.organizer-dashboard{margin:12px 0 24px}
+.organizer-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:13px;margin:14px 0 20px}
+.organizer-kpi{border-radius:16px;padding:18px;color:#fff;box-shadow:var(--shadow);min-height:112px}
+.organizer-kpi small{display:block;font-size:11px;font-weight:800;letter-spacing:.07em;opacity:.92;text-transform:uppercase}
+.organizer-kpi strong{display:block;font:800 clamp(20px,3vw,27px) "Sora",sans-serif;margin-top:9px;overflow-wrap:anywhere}
+.organizer-kpi.votes{background:linear-gradient(120deg,#2563eb,#5368e8)}
+.organizer-kpi.gross{background:linear-gradient(120deg,#e43d88,#f16b9d)}
+.organizer-kpi.platform{background:linear-gradient(120deg,#e58a12,#ef642c)}
+.organizer-kpi.organizer{background:linear-gradient(120deg,#079879,#16b6ae)}
+.organizer-currency-line{font-size:12px;font-weight:700;margin-top:5px;opacity:.96}
+.organizer-table{min-width:720px}
+.organizer-table td,.organizer-table th{white-space:nowrap}
+
+
+.organizer-kpi{background:#fff;border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:var(--shadow);min-width:0}
+.organizer-kpi small{display:block;font-size:12px;font-weight:800;letter-spacing:.09em;color:var(--muted);margin-bottom:13px}
+.organizer-kpi strong{font-size:clamp(22px,4vw,30px);font-weight:800}
+.organizer-kpi .organizer-currency-line{font-size:clamp(18px,3vw,24px);font-weight:800;margin:5px 0;overflow-wrap:anywhere}
+.organizer-kpi.votes strong{display:block}
+.organizer-kpi .organizer-currency-line:last-child{font-size:13px;font-weight:600;color:var(--muted)}
+.organizer-kpi.available{border-bottom:4px solid #10a77a}.organizer-kpi.pending{border-bottom:4px solid #16a6b8}.organizer-kpi.gross{border-bottom:4px solid #5279ee}.organizer-kpi.votes{border-bottom:4px solid #ed4f91}
+.organizer-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:14px 0 20px}
 </style>
 </head>
 <body>
@@ -192,6 +216,15 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
  <div class="sectionhead"><h2>Espace organisateur</h2><button class="btn secondary" onclick="loadOrganizer()">Actualiser</button></div>
  <div id="organizerAccess" class="card"></div>
  <div id="organizerWorkspace" class="hidden">
+  <div id="organizerDashboard" class="organizer-dashboard">
+   <div class="sectionhead"><h2>Tableau de bord</h2><button class="btn secondary" type="button" onclick="loadOrganizerDashboard()">Actualiser les statistiques</button></div>
+   <p class="small muted">Les statistiques se mettent à jour automatiquement après les confirmations SASPAY. Les paiements non confirmés restent en attente et ne créditent jamais les votes ni le solde disponible. Les devises sont affichées séparément.</p>
+   <div id="organizerKpis" class="organizer-kpis"><div class="card">Chargement des statistiques...</div></div>
+   <div class="card">
+    <h3>Performance par compétition</h3>
+    <div id="organizerDashboardTable" class="tablewrap">Chargement...</div>
+   </div>
+  </div>
   <div class="card">
    <h3>Créer une compétition</h3>
    <form id="createCompetitionForm">
@@ -291,7 +324,7 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
  <button class="bottom-nav-item" data-page="competitions" onclick="page('competitions')"><span class="nav-icon">▣</span><span>Événements</span></button>
  <button class="bottom-nav-item" data-page="results" onclick="page('results')"><span class="nav-icon">🏆</span><span>Résultats</span></button>
  <button class="bottom-nav-item" data-page="account" onclick="page('account')"><span class="nav-icon">♙</span><span>Mon compte</span></button>
- <button class="bottom-nav-item" data-page="organizer" onclick="page('organizer')"><span class="nav-icon">▤</span><span>Organisateur</span></button>
+ <button id="organizerButton" class="bottom-nav-item" data-page="organizer" onclick="page('organizer')"><span class="nav-icon">▤</span><span id="organizerNavLabel">Organisateur</span></button>
  <button id="adminButton" class="bottom-nav-item hidden" data-page="admin" onclick="page('admin')"><span class="nav-icon">⚙</span><span>Admin</span></button>
 </nav>
 <div id="toast"></div>
@@ -303,6 +336,7 @@ const API="https://votify-api-994g.onrender.com";
 let token=localStorage.getItem("votify_token")||"";
 let currentUser=null;
 let rankingRefreshTimer=null;
+let organizerDashboardTimer=null;
 
 function esc(v){
  return String(v??"").replace(/[&<>"']/g,c=>({
@@ -346,6 +380,7 @@ function money(v,c="XOF"){
 }
 
 function page(name){
+ if(name!=="organizer"&&organizerDashboardTimer){clearInterval(organizerDashboardTimer);organizerDashboardTimer=null;}
  document.querySelectorAll("main section").forEach(s=>s.classList.add("hidden"));
  const el=document.getElementById(name);
  if(el)el.classList.remove("hidden");
@@ -365,6 +400,8 @@ function updateHeader(){
   box.innerHTML='<button class="headerbtn" onclick="page(\'login\')">Connexion</button><button class="btn" onclick="page(\'register\')">Inscription</button>';
  }
  document.getElementById("adminButton").classList.toggle("hidden",currentUser?.role!=="admin");
+ const organizerLabel=document.getElementById("organizerNavLabel");
+ if(organizerLabel)organizerLabel.textContent=currentUser?.role==="organizer"?"Tableau de bord":"Organisateur";
 }
 
 async function refreshUser(){
@@ -744,6 +781,45 @@ async function loadMyVotes(){
  }catch(err){box.innerHTML=esc(err.message)}
 }
 
+async function loadOrganizerDashboard(){
+ const cards=document.getElementById("organizerKpis");
+ const table=document.getElementById("organizerDashboardTable");
+ if(!cards||!table)return;
+ if(!currentUser||currentUser.role!=="organizer"){
+  cards.innerHTML="";
+  table.innerHTML="<p>Ce tableau de bord est réservé aux organisateurs validés.</p>";
+  return;
+ }
+ try{
+  const data=await api("/api/organizer/dashboard");
+  const rows=Array.isArray(data.competitions)?data.competitions:[];
+  const totals={votes:0,transactions:0,pendingTransactions:0,revenue:{},available:{},pending:{}};
+  const add=(target,currency,value)=>{const key=String(currency||"XOF").toUpperCase();target[key]=(target[key]||0)+Number(value||0)};
+  rows.forEach(c=>{
+   const currency=String(c.currency||"XOF").toUpperCase();
+   totals.votes+=Number(c.total_votes||0);
+   totals.transactions+=Number(c.confirmed_transactions||0);
+   totals.pendingTransactions+=Number(c.pending_transactions||0);
+   add(totals.revenue,currency,c.gross_amount);
+   add(totals.available,currency,c.available_amount);
+   add(totals.pending,currency,c.pending_amount);
+  });
+  const moneyLines=obj=>Object.keys(obj).length?Object.entries(obj).map(([cur,val])=>`<div class="organizer-currency-line">${money(val,cur)}</div>`).join(""):`<div class="organizer-currency-line">0 XOF</div>`;
+  cards.innerHTML=`
+   <div class="organizer-kpi gross"><small>REVENUS TOTAUX</small>${moneyLines(totals.revenue)}</div>
+   <div class="organizer-kpi votes"><small>VOTES CONFIRMÉS</small><strong>${totals.votes.toLocaleString("fr-FR")}</strong><div class="organizer-currency-line">${totals.transactions.toLocaleString("fr-FR")} paiement(s) confirmé(s)</div></div>
+   <div class="organizer-kpi available"><small>DISPONIBLE</small>${moneyLines(totals.available)}</div>
+   <div class="organizer-kpi pending"><small>EN ATTENTE</small>${moneyLines(totals.pending)}<div class="organizer-currency-line">${totals.pendingTransactions.toLocaleString("fr-FR")} paiement(s) à confirmer</div></div>`;
+  table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Disponible</th><th>En attente</th></tr></thead><tbody>${rows.map(c=>{
+   const cur=String(c.currency||"XOF").toUpperCase();
+   return `<tr><td><strong>${esc(c.title)}</strong></td><td>${esc(c.status)}</td><td>${Number(c.total_votes||0).toLocaleString("fr-FR")}</td><td>${money(c.gross_amount,cur)}</td><td><strong>${money(c.available_amount,cur)}</strong></td><td>${money(c.pending_amount,cur)}</td></tr>`;
+  }).join("")}</tbody></table>`:"<p>Aucune compétition n'est encore associée à votre compte.</p>";
+ }catch(err){
+  cards.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
+  table.innerHTML="<p>Les statistiques n'ont pas pu être chargées.</p>";
+ }
+}
+
 async function loadOrganizer(){
  const access=document.getElementById("organizerAccess");
  const workspace=document.getElementById("organizerWorkspace");
@@ -757,6 +833,11 @@ async function loadOrganizer(){
  if(["organizer","admin"].includes(currentUser.role)){
   access.innerHTML='<span class="badge green">Accès organisateur autorisé</span>';
   workspace.classList.remove("hidden");
+  const dashboard=document.getElementById("organizerDashboard");
+  if(dashboard){
+   dashboard.classList.toggle("hidden",currentUser.role!=="organizer");
+   if(currentUser.role==="organizer"){await loadOrganizerDashboard();if(!organizerDashboardTimer)organizerDashboardTimer=setInterval(()=>{if(document.getElementById("organizer")&&!document.getElementById("organizer").classList.contains("hidden")&&currentUser?.role==="organizer")loadOrganizerDashboard();},30000);}
+  }
   await loadMyCompetitions();
   return;
  }
