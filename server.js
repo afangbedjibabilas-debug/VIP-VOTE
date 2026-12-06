@@ -471,6 +471,25 @@ async function initializeDatabase() {
       UNIQUE (jury_id, candidate_id)
     );
 
+    CREATE TABLE IF NOT EXISTS organizer_withdrawals (
+      id BIGSERIAL PRIMARY KEY,
+      organizer_id BIGINT NOT NULL REFERENCES users(id),
+      amount NUMERIC(18,2) NOT NULL CHECK (amount >= 3000),
+      currency VARCHAR(10) NOT NULL,
+      phone VARCHAR(40) NOT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','approved','rejected')),
+      admin_note TEXT,
+      reviewed_by BIGINT REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      reviewed_at TIMESTAMPTZ
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_withdrawals_organizer_status
+      ON organizer_withdrawals(organizer_id, status);
+    CREATE INDEX IF NOT EXISTS idx_withdrawals_status_date
+      ON organizer_withdrawals(status, created_at);
+
     CREATE INDEX IF NOT EXISTS idx_competitions_status
       ON competitions(status);
     CREATE INDEX IF NOT EXISTS idx_competitions_organizer
@@ -1173,7 +1192,10 @@ app.get('/api/organizer/dashboard', authenticate,
           AS total_votes,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2)
           AS gross_amount,
-        ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.75, 2)::numeric(18,2)
+        GREATEST(ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.75, 2)
+          - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
+                      WHERE w.organizer_id=c.organizer_id AND w.currency=UPPER(c.currency)
+                        AND w.status IN ('pending','approved')),0),0)::numeric(18,2)
           AS available_amount,
         COUNT(v.id) FILTER (WHERE v.status = 'pending')::int
           AS pending_transactions,
@@ -1189,6 +1211,97 @@ app.get('/api/organizer/dashboard', authenticate,
     `, [req.user.role, req.user.id]);
 
     res.json({ competitions: result.rows });
+  })
+);
+
+// RETRAITS ORGANISATEUR : minimum 3 000, validation obligatoire par l'administration
+app.get('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      SELECT id, amount, currency, phone, status, admin_note, created_at, reviewed_at
+      FROM organizer_withdrawals
+      WHERE organizer_id = $1
+      ORDER BY created_at DESC LIMIT 100
+    `, [req.user.id]);
+    res.json({ withdrawals: result.rows });
+  })
+);
+
+app.post('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
+  asyncHandler(async (req, res) => {
+    const amount = Number(req.body.amount);
+    const currency = clean(req.body.currency || 'XOF').toUpperCase();
+    const phone = clean(req.body.phone);
+    if (!Number.isFinite(amount) || amount < 3000) {
+      return res.status(400).json({ error: 'Le montant minimum de retrait est de 3 000.' });
+    }
+    if (!/^\+?[0-9][0-9\s().-]{6,19}$/.test(phone)) {
+      return res.status(400).json({ error: 'Numéro de téléphone invalide.' });
+    }
+    if (!/^[A-Z]{3,10}$/.test(currency)) {
+      return res.status(400).json({ error: 'Devise invalide.' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Sérialise les demandes de retrait d'un même organisateur.
+      await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [req.user.id]);
+      const balance = await client.query(`
+        SELECT ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)*0.75,2)
+          - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
+                      WHERE w.organizer_id=$1 AND w.currency=$2
+                        AND w.status IN ('pending','approved')),0) AS available
+        FROM vote_transactions v
+        JOIN competitions c ON c.id=v.competition_id
+        WHERE c.organizer_id=$1 AND UPPER(c.currency)=$2
+      `, [req.user.id, currency]);
+      const available = Number(balance.rows[0]?.available || 0);
+      if (amount > available) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Solde disponible insuffisant. Disponible : ${available.toLocaleString('fr-FR')} ${currency}.` });
+      }
+      const created = await client.query(`
+        INSERT INTO organizer_withdrawals (organizer_id, amount, currency, phone)
+        VALUES ($1,$2,$3,$4)
+        RETURNING id, amount, currency, phone, status, created_at
+      `, [req.user.id, amount, currency, phone]);
+      await client.query('COMMIT');
+      res.status(201).json({ message: 'Demande de retrait envoyée. Elle est en attente de validation par l’administration.', withdrawal: created.rows[0] });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  })
+);
+
+// ADMIN : consultation et validation/refus des demandes de retrait
+app.get('/api/admin/withdrawals', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      SELECT w.*, u.full_name AS organizer_name, u.email AS organizer_email
+      FROM organizer_withdrawals w
+      JOIN users u ON u.id=w.organizer_id
+      ORDER BY CASE WHEN w.status='pending' THEN 0 ELSE 1 END, w.created_at DESC
+      LIMIT 500
+    `);
+    res.json({ withdrawals: result.rows });
+  })
+);
+
+app.patch('/api/admin/withdrawals/:id', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id) || !['approved','rejected'].includes(req.body.decision)) {
+      return res.status(400).json({ error: 'Demande ou décision invalide.' });
+    }
+    const result = await pool.query(`
+      UPDATE organizer_withdrawals
+      SET status=$1, admin_note=$2, reviewed_by=$3, reviewed_at=NOW()
+      WHERE id=$4 AND status='pending'
+      RETURNING id, organizer_id, amount, currency, phone, status, reviewed_at
+    `, [req.body.decision, clean(req.body.note) || null, req.user.id, req.params.id]);
+    if (!result.rows.length) return res.status(404).json({ error: 'Demande introuvable ou déjà traitée.' });
+    res.json({ message: req.body.decision === 'approved' ? 'Retrait validé par l’administration.' : 'Demande de retrait refusée. Le solde est libéré.', withdrawal: result.rows[0] });
   })
 );
 
