@@ -255,6 +255,17 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
    <div class="sectionhead"><h2>Tableau de bord</h2><button class="btn secondary" type="button" onclick="loadOrganizerDashboard()">Actualiser les statistiques</button></div>
    <p class="small muted">Les statistiques se mettent à jour automatiquement après les confirmations SASPAY. Les paiements non confirmés restent en attente et ne créditent jamais les votes ni le solde disponible. Les devises sont affichées séparément.</p>
    <div id="organizerKpis" class="organizer-kpis"><div class="card">Chargement des statistiques...</div></div>
+   <div class="card" id="organizerWithdrawalCard">
+    <h3>Demander un retrait</h3>
+    <p class="small muted">Montant minimum : 3 000. Toute demande reste en attente jusqu’à sa validation par l’administration.</p>
+    <form id="organizerWithdrawalForm" onsubmit="submitOrganizerWithdrawal(event)">
+     <label>Montant du retrait</label><input type="number" name="amount" min="3000" step="1" required placeholder="Ex. 5000">
+     <label>Devise</label><select name="currency" id="withdrawalCurrency" required><option value="XOF">XOF</option></select>
+     <label>Numéro de téléphone pour recevoir le retrait</label><input type="tel" name="phone" required maxlength="25" placeholder="Ex. +228 90 00 00 00">
+     <button class="btn" type="submit">Envoyer la demande de retrait</button>
+    </form>
+    <div id="organizerWithdrawals" class="tablewrap" style="margin-top:16px">Chargement des demandes...</div>
+   </div>
    <div class="card">
     <h3>Performance par compétition</h3>
     <div id="organizerDashboardTable" class="tablewrap">Chargement...</div>
@@ -304,6 +315,11 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
  <h3>Demandes d’accès organisateur</h3>
  <button class="btn secondary" onclick="loadAdminOrganizerRequests()">Actualiser les demandes</button>
  <div id="adminOrganizerRequests" class="tablewrap"></div>
+  </div>
+  <div class="card">
+   <h3>Demandes de retrait des organisateurs</h3>
+   <button class="btn secondary" onclick="loadAdminWithdrawals()">Actualiser les demandes de retrait</button>
+   <div id="adminWithdrawals" class="tablewrap"></div>
   </div>
   <div class="card">
    <h3>Compétitions</h3>
@@ -758,6 +774,7 @@ async function loadResults(){
   `).join("")||"<p>Aucune compétition.</p>";
  }catch(err){box.innerHTML=esc(err.message)}
 }
+
 async function showResults(id){
  try{
   const r=await api("/api/competitions/"+encodeURIComponent(id)+"/results");
@@ -844,6 +861,9 @@ async function loadOrganizerDashboard(){
    <div class="organizer-kpi votes"><small>VOTES CONFIRMÉS</small><strong>${totals.votes.toLocaleString("fr-FR")}</strong><div class="organizer-currency-line">${totals.transactions.toLocaleString("fr-FR")} paiement(s) confirmé(s)</div></div>
    <div class="organizer-kpi available"><small>DISPONIBLE</small>${moneyLines(totals.available)}</div>
    <div class="organizer-kpi pending"><small>EN ATTENTE</small>${moneyLines(totals.pending)}<div class="organizer-currency-line">${totals.pendingTransactions.toLocaleString("fr-FR")} paiement(s) à confirmer</div></div>`;
+  const currencySelect=document.getElementById("withdrawalCurrency");
+  if(currencySelect){const currencies=[...new Set(rows.map(c=>String(c.currency||"XOF").toUpperCase()))];currencySelect.innerHTML=currencies.map(cur=>`<option value="${esc(cur)}">${esc(cur)}</option>`).join("")||'<option value="XOF">XOF</option>';}
+  await loadOrganizerWithdrawals();
   table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Disponible</th><th>En attente</th></tr></thead><tbody>${rows.map(c=>{
    const cur=String(c.currency||"XOF").toUpperCase();
    return `<tr><td><strong>${esc(c.title)}</strong></td><td>${esc(c.status)}</td><td>${Number(c.total_votes||0).toLocaleString("fr-FR")}</td><td>${money(c.gross_amount,cur)}</td><td><strong>${money(c.available_amount,cur)}</strong></td><td>${money(c.pending_amount,cur)}</td></tr>`;
@@ -852,6 +872,42 @@ async function loadOrganizerDashboard(){
   cards.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
   table.innerHTML="<p>Les statistiques n'ont pas pu être chargées.</p>";
  }
+}
+
+async function submitOrganizerWithdrawal(event){
+ event.preventDefault();
+ const form=event.currentTarget;
+ const data=Object.fromEntries(new FormData(form).entries());
+ data.amount=Number(data.amount);
+ if(!Number.isFinite(data.amount)||data.amount<3000){message("Le retrait minimum est de 3 000.",true);return;}
+ if(!confirm("Confirmer l’envoi de cette demande de retrait ? Elle devra être validée par l’administration."))return;
+ try{
+  const r=await api("/api/organizer/withdrawals",{method:"POST",body:JSON.stringify(data)});
+  message(r.message||"Demande envoyée.");form.reset();
+  await loadOrganizerDashboard();await loadOrganizerWithdrawals();
+ }catch(err){message(err.message,true)}
+}
+
+async function loadOrganizerWithdrawals(){
+ const box=document.getElementById("organizerWithdrawals");if(!box)return;
+ try{
+  const r=await api("/api/organizer/withdrawals");const list=r.withdrawals||[];
+  box.innerHTML=list.length?`<h4>Mes demandes de retrait</h4><table><thead><tr><th>Date</th><th>Montant</th><th>Téléphone</th><th>Statut</th></tr></thead><tbody>${list.map(w=>`<tr><td>${fmtDate(w.created_at)}</td><td>${money(w.amount,w.currency)}</td><td>${esc(w.phone)}</td><td>${w.status==='pending'?'En attente de validation':w.status==='approved'?'Validé':'Refusé'}${w.admin_note?'<br>'+esc(w.admin_note):''}</td></tr>`).join("")}</tbody></table>`:"<p>Aucune demande de retrait pour le moment.</p>";
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
+}
+
+async function loadAdminWithdrawals(){
+ const box=document.getElementById("adminWithdrawals");if(!box)return;box.innerHTML="Chargement...";
+ try{
+  const r=await api("/api/admin/withdrawals");const list=r.withdrawals||[];
+  box.innerHTML=list.length?`<table><thead><tr><th>Organisateur</th><th>Montant</th><th>Téléphone</th><th>Date</th><th>Statut</th><th>Action</th></tr></thead><tbody>${list.map(w=>`<tr><td>${esc(w.organizer_name)}<br><small>${esc(w.organizer_email)}</small></td><td>${money(w.amount,w.currency)}</td><td>${esc(w.phone)}</td><td>${fmtDate(w.created_at)}</td><td>${w.status==='pending'?'En attente':w.status==='approved'?'Validé':'Refusé'}</td><td>${w.status==='pending'?`<button class="btn" onclick="reviewWithdrawal('${esc(w.id)}','approved')">Valider</button> <button class="btn red" onclick="reviewWithdrawal('${esc(w.id)}','rejected')">Refuser</button>`:'—'}</td></tr>`).join("")}</tbody></table>`:"<p>Aucune demande de retrait.</p>";
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
+}
+
+async function reviewWithdrawal(id,decision){
+ const label=decision==='approved'?'valider':'refuser';if(!confirm('Voulez-vous '+label+' cette demande de retrait ?'))return;
+ try{const r=await api('/api/admin/withdrawals/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({decision})});message(r.message);await loadAdminWithdrawals();}
+ catch(err){message(err.message,true)}
 }
 
 async function loadOrganizer(){
@@ -1263,6 +1319,7 @@ async function loadAdmin(){
  }
  access.innerHTML='<span class="badge green">Administrateur connecté</span>';
  workspace.classList.remove("hidden");
+ loadAdminWithdrawals();
  try{
   const r=await api("/api/admin/overview");
   const statLabels = {
@@ -1519,4 +1576,3 @@ init();
 </script>
 </body>
 </html>
-
