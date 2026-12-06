@@ -491,7 +491,8 @@ async function initializeDatabase() {
       ADD COLUMN IF NOT EXISTS jury_during BOOLEAN NOT NULL DEFAULT FALSE,
       ADD COLUMN IF NOT EXISTS jury_after BOOLEAN NOT NULL DEFAULT TRUE,
       ADD COLUMN IF NOT EXISTS jury_public BOOLEAN NOT NULL DEFAULT FALSE,
-      ADD COLUMN IF NOT EXISTS jury_locked BOOLEAN NOT NULL DEFAULT FALSE;
+      ADD COLUMN IF NOT EXISTS jury_locked BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS cover_image TEXT;
 
     ALTER TABLE vote_transactions
   ADD COLUMN IF NOT EXISTS competition_id BIGINT
@@ -936,7 +937,7 @@ app.get('/api/auth/organizer-request', authenticate,
 // COMPÉTITIONS PUBLIQUES
 app.get('/api/competitions', asyncHandler(async (req, res) => {
   const result = await pool.query(`
-    SELECT c.id, c.title, c.description, c.country,
+    SELECT c.id, c.title, c.description, c.country, c.cover_image,
            c.start_at, c.end_at, c.status, c.vote_price, c.currency,
            u.full_name AS organizer_name,
            (
@@ -968,7 +969,7 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
   }
 
   const competition = await pool.query(`
-    SELECT c.id, c.title, c.description, c.country,
+    SELECT c.id, c.title, c.description, c.country, c.cover_image,
            c.start_at, c.end_at, c.status, c.vote_price, c.currency,
            c.jury_enabled, c.jury_public, c.jury_locked,
            u.full_name AS organizer_name
@@ -1201,6 +1202,13 @@ app.post('/api/competitions', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
     const { title, description, country, startAt, endAt, votePrice, currency } = req.body;
+    const coverImage = req.body.coverImage == null ? null : String(req.body.coverImage);
+    if (coverImage && (
+      coverImage.length > 5_500_000 ||
+      !/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(coverImage)
+    )) {
+      return res.status(400).json({ error: 'Affiche invalide. Utilisez une image JPG, PNG ou WebP de 4 Mo maximum.' });
+    }
 
     if (clean(title).length < 3 || clean(title).length > 200) {
       return res.status(400).json({ error: 'Titre invalide' });
@@ -1221,13 +1229,13 @@ app.post('/api/competitions', authenticate,
     const result = await pool.query(`
       INSERT INTO competitions
         (organizer_id, title, description, country, start_at, end_at,
-         vote_price, currency, status)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'draft')
+         vote_price, currency, status, cover_image)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'draft', $9)
       RETURNING *
     `, [
       req.user.id, clean(title), clean(description) || null,
       clean(country) || null, startAt || null, endAt || null,
-      price, clean(currency || 'XOF').toUpperCase()
+      price, clean(currency || 'XOF').toUpperCase(), coverImage
     ]);
 
     res.status(201).json({
@@ -1245,6 +1253,12 @@ app.patch('/api/competitions/:id', authenticate,
     if (comp === false) return res.status(403).json({ error: 'Accès refusé' });
 
     const b = req.body;
+    if (b.coverImage != null && b.coverImage !== '' && (
+      String(b.coverImage).length > 5_500_000 ||
+      !/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(String(b.coverImage))
+    )) {
+      return res.status(400).json({ error: 'Affiche invalide. Utilisez une image JPG, PNG ou WebP de 4 Mo maximum.' });
+    }
     const result = await pool.query(`
       UPDATE competitions SET
         title = COALESCE($1, title),
@@ -1253,8 +1267,9 @@ app.patch('/api/competitions/:id', authenticate,
         start_at = COALESCE($4, start_at),
         end_at = COALESCE($5, end_at),
         vote_price = COALESCE($6, vote_price),
-        currency = COALESCE($7, currency)
-      WHERE id = $8 RETURNING *
+        currency = COALESCE($7, currency),
+        cover_image = COALESCE($8, cover_image)
+      WHERE id = $9 RETURNING *
     `, [
       b.title === undefined ? null : clean(b.title),
       b.description === undefined ? null : clean(b.description),
@@ -1263,6 +1278,9 @@ app.patch('/api/competitions/:id', authenticate,
       b.endAt === undefined ? null : b.endAt,
       b.votePrice === undefined ? null : Number(b.votePrice),
       b.currency === undefined ? null : clean(b.currency).toUpperCase(),
+      b.coverImage === undefined ? null : (
+        b.coverImage === null || b.coverImage === '' ? null : String(b.coverImage)
+      ),
       req.params.id
     ]);
 
