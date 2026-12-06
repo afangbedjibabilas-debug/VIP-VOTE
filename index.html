@@ -107,6 +107,41 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
 .organizer-kpi .organizer-currency-line:last-child{font-size:13px;font-weight:600;color:var(--muted)}
 .organizer-kpi.available{border-bottom:4px solid #10a77a}.organizer-kpi.pending{border-bottom:4px solid #16a6b8}.organizer-kpi.gross{border-bottom:4px solid #5279ee}.organizer-kpi.votes{border-bottom:4px solid #ed4f91}
 .organizer-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:14px 0 20px}
+
+/* Contraste renforcé des cartes colorées du tableau de bord organisateur */
+.organizer-kpi.gross,
+.organizer-kpi.votes {
+  color: #ffffff !important;
+}
+.organizer-kpi.gross small,
+.organizer-kpi.votes small,
+.organizer-kpi.gross strong,
+.organizer-kpi.votes strong,
+.organizer-kpi.gross .organizer-currency-line,
+.organizer-kpi.votes .organizer-currency-line {
+  color: #ffffff !important;
+  opacity: 1 !important;
+  text-shadow: 0 1px 2px rgba(0,0,0,.18);
+}
+.organizer-kpi.gross small,
+.organizer-kpi.votes small {
+  font-weight: 900;
+  letter-spacing: .08em;
+}
+.organizer-kpi.gross .organizer-currency-line,
+.organizer-kpi.votes .organizer-currency-line {
+  font-weight: 800;
+}
+.organizer-kpi.available,
+.organizer-kpi.pending {
+  color: #24243a;
+}
+.organizer-kpi.available small,
+.organizer-kpi.pending small,
+.organizer-kpi.available .organizer-currency-line,
+.organizer-kpi.pending .organizer-currency-line {
+  color: #55566b;
+}
 </style>
 </head>
 <body>
@@ -723,7 +758,6 @@ async function loadResults(){
   `).join("")||"<p>Aucune compétition.</p>";
  }catch(err){box.innerHTML=esc(err.message)}
 }
-
 async function showResults(id){
  try{
   const r=await api("/api/competitions/"+encodeURIComponent(id)+"/results");
@@ -1485,3 +1519,4 @@ init();
 </script>
 </body>
 </html>
+
