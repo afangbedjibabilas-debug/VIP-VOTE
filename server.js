@@ -1154,8 +1154,10 @@ app.get('/api/organizer/competitions', authenticate,
 
 
 // STATISTIQUES FINANCIÈRES DE L'ORGANISATEUR
-// Seuls les paiements confirmés sont comptabilisés.
-// Les montants restent séparés par compétition et par devise.
+// Calcul automatique à partir des transactions SASPAY :
+// - confirmed : revenus encaissés, votes validés et solde organisateur disponible (75 %)
+// - pending : estimation de la part organisateur en attente de confirmation de paiement
+// Aucun paiement pending/failed/refunded ne crédite les votes ni le disponible.
 app.get('/api/organizer/dashboard', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
@@ -1167,20 +1169,18 @@ app.get('/api/organizer/dashboard', authenticate,
         c.currency,
         COUNT(v.id) FILTER (WHERE v.status = 'confirmed')::int
           AS confirmed_transactions,
-        COALESCE(
-          SUM(v.quantity) FILTER (WHERE v.status = 'confirmed'), 0
-        )::bigint AS total_votes,
-        COALESCE(
-          SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0
-        )::numeric(18,2) AS gross_amount,
-        ROUND(
-          COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)
-          * 0.25, 2
-        )::numeric(18,2) AS platform_share_25,
-        ROUND(
-          COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)
-          * 0.75, 2
-        )::numeric(18,2) AS organizer_share_75
+        COALESCE(SUM(v.quantity) FILTER (WHERE v.status = 'confirmed'), 0)::bigint
+          AS total_votes,
+        COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2)
+          AS gross_amount,
+        ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.75, 2)::numeric(18,2)
+          AS available_amount,
+        COUNT(v.id) FILTER (WHERE v.status = 'pending')::int
+          AS pending_transactions,
+        COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2)
+          AS pending_gross_amount,
+        ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0) * 0.75, 2)::numeric(18,2)
+          AS pending_amount
       FROM competitions c
       LEFT JOIN vote_transactions v ON v.competition_id = c.id
       WHERE ($1 = 'admin' OR c.organizer_id = $2)
@@ -1188,13 +1188,7 @@ app.get('/api/organizer/dashboard', authenticate,
       ORDER BY c.created_at DESC
     `, [req.user.role, req.user.id]);
 
-    res.json({
-      commission_rates: {
-        platform_percent: 25,
-        organizer_percent: 75
-      },
-      competitions: result.rows
-    });
+    res.json({ competitions: result.rows });
   })
 );
 
