@@ -174,6 +174,10 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
    <form id="createCompetitionForm">
     <label>Nom de la compétition</label><input name="title" minlength="3" required>
     <label>Description</label><textarea name="description"></textarea>
+    <label>Affiche de couverture de l’événement</label>
+    <input type="file" name="coverFile" accept="image/jpeg,image/png,image/webp">
+    <p class="small muted">Image JPG, PNG ou WebP — 4 Mo maximum.</p>
+    <img id="competitionCoverPreview" alt="Aperçu de l’affiche" style="display:none;width:100%;max-width:420px;aspect-ratio:16/9;object-fit:cover;border-radius:12px;margin:8px 0 16px">
     <div class="formgrid">
      <div><label>Pays</label><input name="country" required></div>
      <div><label>Prix du vote</label><input type="number" name="votePrice" min="0" value="0" required></div>
@@ -190,6 +194,7 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
   </div>
   <h3>Mes compétitions</h3>
   <div id="myCompetitions"></div>
+  <div id="editCompetition"></div>
   <div id="manageCompetition"></div>
  </div>
 </section>
@@ -429,7 +434,9 @@ async function loadCompetitions(){
   const list=Array.isArray(r)?r:(r.competitions||[]);
   const html=list.map(c=>`
    <article class="card public-competition-card">
-    <h3>${esc(c.title)}</h3>
+    ${c.cover_image ? `<img class="public-competition-cover" src="${esc(c.cover_image)}" alt="Affiche de ${esc(c.title)}" role="button" tabindex="0" onclick="openCompetition('${esc(c.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openCompetition('${esc(c.id)}')}">` : `<div class="public-competition-cover" style="display:flex;align-items:center;justify-content:center;color:#77758e">Affiche bientôt disponible</div>`}
+    <div class="public-competition-body">
+    <h3 role="button" tabindex="0" onclick="openCompetition('${esc(c.id)}')" onkeydown="if(event.key==='Enter'){openCompetition('${esc(c.id)}')}">${esc(c.title)}</h3>
     <div class="public-card-meta">
      <div class="public-meta-item">
       <span class="public-meta-icon" aria-hidden="true">🗓️</span>
@@ -445,6 +452,7 @@ async function loadCompetitions(){
      </div>
     </div>
     <button class="btn" onclick="openCompetition('${esc(c.id)}')">Voir la compétition</button>
+    </div>
    </article>
   `).join("")||"<p>Aucune compétition publiée.</p>";
   home.innerHTML=html;
@@ -469,6 +477,7 @@ async function openCompetition(id){
   const canShareCandidateLinks=!!currentUser && (currentUser.role==="admin" || (currentUser.role==="organizer" && String(c.organizer_id)===String(currentUser.id)));
   let html=`
    <div class="card">
+    ${c.cover_image ? `<img src="${esc(c.cover_image)}" alt="Affiche de ${esc(c.title)}" style="width:100%;max-height:420px;aspect-ratio:16/9;object-fit:cover;border-radius:14px;margin-bottom:15px">` : ""}
     <span class="badge">${esc(c.status||"Compétition")}</span>
     <h1>${esc(c.title)}</h1>
     <p>${esc(c.description||"")}</p>
@@ -830,6 +839,7 @@ async function loadMyCompetitions(){
     <h3>${esc(c.title)}</h3>
     <p>Statut : <span class="badge">${esc(c.status)}</span></p>
     <div class="actions">
+     <button class="btn secondary" onclick="editCompetition('${esc(c.id)}')">Modifier l’événement</button>
      <button class="btn secondary" onclick="manageCompetition('${esc(c.id)}')">Gérer</button>
      <button class="btn green" onclick="setStatus('${esc(c.id)}','published')">Publier</button>
      <button class="btn secondary" onclick="setStatus('${esc(c.id)}','paused')">Suspendre</button>
@@ -838,6 +848,60 @@ async function loadMyCompetitions(){
    </div>
   `).join("")||"<p>Aucune compétition créée.</p>";
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+}
+
+async function editCompetition(id){
+ const box=document.getElementById("editCompetition");
+ box.innerHTML="<div class='card'>Chargement de l’événement...</div>";
+ try{
+  const r=await api("/api/organizer/competitions/"+encodeURIComponent(id));
+  const c=r.competition||r;
+  const dateValue=value=>value?new Date(value).toISOString().slice(0,16):"";
+  box.innerHTML=`
+   <div class="card" id="editCompetitionCard">
+    <div class="sectionhead"><h2>Modifier l’événement</h2><button type="button" class="btn secondary" onclick="document.getElementById('editCompetition').innerHTML=''">Fermer</button></div>
+    <form id="editCompetitionForm">
+     <label>Nom de la compétition</label><input name="title" minlength="3" required value="${esc(c.title||"")}">
+     <label>Description</label><textarea name="description">${esc(c.description||"")}</textarea>
+     <label>Pays</label><input name="country" value="${esc(c.country||"")}">
+     <div class="formgrid">
+      <div><label>Prix du vote</label><input type="number" name="votePrice" min="0.01" step="0.01" required value="${Number(c.vote_price||0)}"></div>
+      <div><label>Devise</label><select name="currency">${["XOF","XAF","GHS","NGN","GNF","USD"].map(v=>`<option ${String(c.currency||"XOF").toUpperCase()===v?"selected":""}>${v}</option>`).join("")}</select></div>
+      <div><label>Date de début</label><input type="datetime-local" name="startAt" value="${dateValue(c.start_at)}"></div>
+      <div><label>Date de fin</label><input type="datetime-local" name="endAt" value="${dateValue(c.end_at)}"></div>
+     </div>
+     <label>Photo de couverture</label><input type="file" name="coverFile" accept="image/jpeg,image/png,image/webp">
+     <p class="small muted">Choisissez une nouvelle image pour remplacer l’affiche actuelle. JPG, PNG ou WebP — 4 Mo maximum.</p>
+     <img id="editCompetitionPreview" alt="Aperçu de l’affiche" src="${esc(c.cover_image||"")}" style="${c.cover_image?"display:block;":"display:none;"}width:100%;max-width:420px;aspect-ratio:16/9;object-fit:cover;border-radius:12px;margin:8px 0 16px">
+     <button class="btn">Enregistrer les modifications</button>
+    </form>
+   </div>`;
+  const form=document.getElementById("editCompetitionForm");
+  const fileInput=form.querySelector('[name="coverFile"]');
+  const preview=document.getElementById("editCompetitionPreview");
+  fileInput.addEventListener("change",()=>{
+   const file=fileInput.files?.[0];
+   if(!file)return;
+   if(file.size>4*1024*1024){message("L’affiche ne doit pas dépasser 4 Mo.",true);fileInput.value="";return;}
+   preview.src=URL.createObjectURL(file);preview.style.display="block";
+  });
+  form.addEventListener("submit",async ev=>{
+   ev.preventDefault();
+   const data=Object.fromEntries(new FormData(form).entries());
+   delete data.coverFile;
+   data.votePrice=Number(data.votePrice);
+   try{
+    const selected=fileInput.files?.[0];
+    if(selected)data.coverImage=await readImageAsDataUrl(selected);
+    await api("/api/competitions/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify(data)});
+    message("Événement modifié avec succès.");
+    box.innerHTML="";
+    await loadMyCompetitions();
+    await loadCompetitions();
+   }catch(err){message(err.message,true);}
+  });
+  box.scrollIntoView({behavior:"smooth",block:"start"});
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
 }
 
 async function setStatus(id,status){
