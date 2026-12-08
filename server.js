@@ -164,6 +164,16 @@ async function findVoteFromSaspayWebhook(data) {
   return null;
 }
 
+// Vérification de disponibilité du webhook SASPAY
+app.get('/api/webhooks/saspay', (req, res) => {
+  return res.status(200).json({
+    ok: true,
+    service: 'VOTIFY',
+    endpoint: 'SASPAY webhook',
+    method: 'POST'
+  });
+});
+
 app.post('/api/webhooks/saspay', asyncHandler(async (req, res) => {
   const secret = process.env.SASPAY_WEBHOOK_SECRET;
   if (!secret) {
