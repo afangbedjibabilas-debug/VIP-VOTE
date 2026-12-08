@@ -1,6 +1,18 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
+  <script>
+(function () {
+  if (window.location.hostname === "votify-website.onrender.com") {
+    window.location.replace(
+      "https://votify.cc" +
+      window.location.pathname +
+      window.location.search +
+      window.location.hash
+    );
+  }
+})();
+  </script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#11162d">
