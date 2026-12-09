@@ -400,6 +400,8 @@ let token=localStorage.getItem("votify_token")||"";
 let currentUser=null;
 let rankingRefreshTimer=null;
 let organizerDashboardTimer=null;
+let candidateEditCache={};
+let candidateEditCompetitionId=null;
 
 function esc(v){
  return String(v??"").replace(/[&<>"']/g,c=>({
@@ -1128,6 +1130,9 @@ async function manageCompetition(id){
   const r=await api("/api/organizer/competitions/"+encodeURIComponent(id))
   const c=r.competition||r;
   const categories=r.categories||c.categories||[];
+  candidateEditCompetitionId=id;
+  candidateEditCache={};
+  categories.forEach(cat=>(cat.candidates||[]).forEach(candidate=>{candidateEditCache[String(candidate.id)]={...candidate};}));
   box.innerHTML=`
    <div class="card">
     <h2>Gérer : ${esc(c.title)}</h2>
@@ -1163,7 +1168,11 @@ async function manageCompetition(id){
    ` : ""}
    <h4>${esc(candidate.name)}</h4>
    <p>${esc(candidate.biography||"Aucune biographie")}</p>
-   <button type="button" class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(candidate.id)}','${esc(candidate.name)}')">Copier le lien personnel</button>
+   <div class="actions">
+    <button type="button" class="btn secondary" onclick="openCandidateEditor('${esc(candidate.id)}')">Modifier le candidat</button>
+    <button type="button" class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(candidate.id)}','${esc(candidate.name)}')">Copier le lien personnel</button>
+   </div>
+   <div id="candidate-editor-${esc(candidate.id)}"></div>
   </div>
  `).join("")||"<p>Aucun candidat enregistré.</p>"}
 </div>
@@ -1287,6 +1296,64 @@ async function manageCompetition(id){
   });
   await loadOrganizerJuryPoints(id);
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+}
+
+async function openCandidateEditor(candidateId){
+ const candidate=candidateEditCache[String(candidateId)];
+ const target=document.getElementById("candidate-editor-"+candidateId);
+ if(!candidate||!target){message("Candidat introuvable dans cette compétition.",true);return;}
+ target.innerHTML=`
+  <form class="card" id="editCandidateForm">
+   <h4>Modifier le candidat</h4>
+   <label>Nom du candidat</label>
+   <input name="name" maxlength="180" required value="${esc(candidate.name||"")}">
+   <label>Biographie / description</label>
+   <textarea name="biography" maxlength="5000">${esc(candidate.biography||"")}</textarea>
+   <label>Photo actuelle</label>
+   ${candidate.photo_url?`<img src="${esc(candidate.photo_url)}" alt="Photo actuelle de ${esc(candidate.name)}" style="display:block;width:130px;height:130px;object-fit:cover;border-radius:12px;margin:8px 0">`:"<p class='small muted'>Aucune photo enregistrée.</p>"}
+   <label>Remplacer la photo (facultatif)</label>
+   <input type="file" name="photoFile" accept="image/jpeg,image/png,image/webp">
+   <p class="small muted">JPG, PNG ou WebP — 4 Mo maximum. Laissez vide pour conserver la photo actuelle.</p>
+   <img class="editPhotoPreview" alt="Aperçu de la nouvelle photo" style="display:none;width:130px;height:130px;object-fit:cover;border-radius:12px;margin:8px 0">
+   <div class="actions">
+    <button class="btn" type="submit">Enregistrer les modifications</button>
+    <button class="btn secondary" type="button" onclick="document.getElementById('candidate-editor-${esc(candidateId)}').innerHTML=''">Annuler</button>
+   </div>
+  </form>`;
+ const form=target.querySelector("#editCandidateForm");
+ const fileInput=form.elements.photoFile;
+ const preview=form.querySelector(".editPhotoPreview");
+ fileInput.addEventListener("change",()=>{
+  const file=fileInput.files?.[0];
+  if(!file){preview.style.display="none";preview.removeAttribute("src");return;}
+  if(!/^image\/(jpeg|png|webp)$/.test(file.type)||file.size>4*1024*1024){
+   message("Choisissez une image JPG, PNG ou WebP de 4 Mo maximum.",true);
+   fileInput.value="";preview.style.display="none";return;
+  }
+  preview.src=URL.createObjectURL(file);preview.style.display="block";
+ });
+ form.addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const submit=form.querySelector('button[type="submit"]');
+  submit.disabled=true;submit.textContent="Enregistrement...";
+  try{
+   const data={
+    name:String(form.elements.name.value||"").trim(),
+    biography:String(form.elements.biography.value||"").trim()
+   };
+   if(!data.name)throw new Error("Le nom du candidat est obligatoire.");
+   const selected=fileInput.files?.[0];
+   if(selected)data.photoUrl=await readImageAsDataUrl(selected);
+   await api("/api/candidates/"+encodeURIComponent(candidateId),{
+    method:"PATCH",body:JSON.stringify(data)
+   });
+   message("Candidat modifié avec succès. Ses votes et son historique sont conservés.");
+   await manageCompetition(candidateEditCompetitionId);
+  }catch(err){
+   message(err.message,true);
+   submit.disabled=false;submit.textContent="Enregistrer les modifications";
+  }
+ });
 }
 
 async function loadOrganizerJuryPoints(competitionId){
