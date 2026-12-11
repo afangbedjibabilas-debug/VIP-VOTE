@@ -1873,7 +1873,9 @@ app.post('/api/votes/prepare', optionalAuthenticate,
         return res.status(201).json({
           message: 'Demande Mobile Money envoyée. Validez le paiement sur votre téléphone.',
           provider: 'MONERAILS', vote, collection_id: collection.id, status: collection.status,
-          next_action: collection.next_action || null, payment_url: collection.url || null,
+          next_action: collection.next_action || null,
+          ussd_code: collection.next_action?.ussd_code || null,
+          payment_url: collection.url || null,
           amount_xof: amount, amount_gnf: amountGnf, exchange_rate: quote.rate, rate_date: quote.date
         });
       } catch (error) {
