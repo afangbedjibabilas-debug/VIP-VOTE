@@ -848,7 +848,11 @@ async function submitVote(candidateId, price, currency){
      otpBox=document.createElement("div");
      otpBox.id="monerails-otp-"+voteId;
      otpBox.className="notice";
-     otpBox.innerHTML=`<strong>Validation Orange Money</strong><p>Un code OTP vous a été envoyé. Saisissez-le pour autoriser le paiement.</p><label for="monerails-otp-code-${voteId}">Code OTP</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Votre code OTP"><button class="btn" type="button" onclick="authorizeMonerailsVote(${JSON.stringify(String(voteId))},${JSON.stringify(String(candidateId))})">Valider le paiement</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
+     const ussdCode=String(result.ussd_code||result.next_action?.ussd_code||"").trim();
+     const ussdHtml=ussdCode
+      ? `<div class="notice"><strong>Étape 1 — Obtenir votre code Orange Money</strong><p>Sur le téléphone associé à votre compte Orange Money Guinée, composez ce code USSD et suivez les instructions :</p><p style="font-size:22px;font-weight:800;letter-spacing:.04em;text-align:center">${esc(ussdCode)}</p></div>`
+      : `<div class="notice"><strong>Étape 1 — Obtenir votre code de validation</strong><p>Suivez les instructions affichées sur votre téléphone Orange Money. Si aucun code ne vous est proposé, contactez Orange Money avant de poursuivre.</p></div>`;
+     otpBox.innerHTML=`<strong>Validation de votre paiement Orange Money</strong>${ussdHtml}<p><strong>Étape 2 — Saisir le code obtenu</strong></p><p>Après avoir suivi les instructions Orange Money, saisissez ici le code de validation obtenu. Il ne s'agit pas nécessairement d'un SMS.</p><label for="monerails-otp-code-${voteId}">Code de validation Orange Money</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez votre code"><button class="btn" type="button" onclick="authorizeMonerailsVote(${JSON.stringify(String(voteId))},${JSON.stringify(String(candidateId))})">Confirmer le paiement</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
      panel.appendChild(otpBox);
     }
     message("Demande créée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. Le paiement Orange Money attend votre code OTP.");
@@ -874,7 +878,7 @@ async function authorizeMonerailsVote(voteId,candidateId){
  const input=document.getElementById("monerails-otp-code-"+voteId);
  const status=document.getElementById("monerails-otp-status-"+voteId);
  const otp=String(input?.value||"").trim();
- if(!/^\d{4,8}$/.test(otp)){message("Veuillez saisir le code OTP reçu par SMS.",true);input?.focus();return;}
+ if(!/^\d{4,8}$/.test(otp)){message("Veuillez saisir le code de validation obtenu après les instructions Orange Money.",true);input?.focus();return;}
  const button=input?.parentElement?.querySelector("button");
  if(button){button.disabled=true;button.textContent="Validation en cours...";}
  try{
