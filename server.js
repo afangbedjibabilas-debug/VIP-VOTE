@@ -204,6 +204,18 @@ function verifyMonerailsSignature(rawBody, header, secret) {
   });
 }
 
+function redactMonerailsResponse(value, keyName = '') {
+  const sensitive = /phone|mobile|email|name|customer|token|secret|authorization|api.?key|account|msisdn/i;
+  if (sensitive.test(keyName)) return '[REDACTED]';
+  if (Array.isArray(value)) return value.map(item => redactMonerailsResponse(item));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+      [key, redactMonerailsResponse(item, key)]));
+  }
+  if (typeof value === 'string') return value.slice(0, 1000);
+  return value;
+}
+
 app.get('/api/payments/monerails/operators', asyncHandler(async (req, res) => {
   const key = process.env.MONERAILS_API_KEY;
   if (!key) return res.status(503).json({ error: 'Monerails n’est pas encore configuré.' });
@@ -1829,11 +1841,28 @@ app.post('/api/votes/prepare', optionalAuthenticate,
           }),
           signal: AbortSignal.timeout(20000)
         });
-        const payload = await paymentResponse.json().catch(() => ({}));
+        const responseText = await paymentResponse.text();
+        let payload = {};
+        try {
+          payload = responseText ? JSON.parse(responseText) : {};
+        } catch (_) {
+          payload = { raw_response: responseText.slice(0, 2000) };
+        }
         const collection = payload.data || payload;
         if (!paymentResponse.ok || !collection.id) {
-          const detail = payload?.error?.message || payload.message || `HTTP ${paymentResponse.status}`;
-          throw new Error(detail);
+          const providerMessage = payload?.error?.message || payload?.message ||
+            payload?.detail || payload?.error || `HTTP ${paymentResponse.status}`;
+          const diagnostic = {
+            httpStatus: paymentResponse.status,
+            providerMessage: typeof providerMessage === 'string'
+              ? providerMessage : JSON.stringify(providerMessage),
+            providerCode: payload?.error?.code || payload?.code || null,
+            providerType: payload?.error?.type || payload?.type || null,
+            responseBody: payload
+          };
+          const error = new Error(diagnostic.providerMessage);
+          error.monerailsDiagnostic = diagnostic;
+          throw error;
         }
         await pool.query(`UPDATE vote_transactions SET provider_reference=$1 WHERE id=$2 AND status='pending'`,
           [String(collection.id), vote.id]);
@@ -1845,8 +1874,20 @@ app.post('/api/votes/prepare', optionalAuthenticate,
         });
       } catch (error) {
         await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
-        console.error('Monerails collection error:', error.message);
-        return res.status(502).json({ error: 'Impossible de démarrer le paiement Monerails.', details: error.message });
+        if (error.monerailsDiagnostic) {
+          // Diagnostic utile sans journaliser la clé API, le numéro ou l'identité du payeur.
+          const diagnostic = error.monerailsDiagnostic;
+          console.error('Monerails collection rejected:', JSON.stringify({
+            httpStatus: diagnostic.httpStatus,
+            providerMessage: diagnostic.providerMessage,
+            providerCode: diagnostic.providerCode,
+            providerType: diagnostic.providerType,
+            responseBody: redactMonerailsResponse(diagnostic.responseBody)
+          }));
+        } else {
+          console.error('Monerails collection transport error:', error.message);
+        }
+        return res.status(502).json({ error: 'Impossible de démarrer le paiement Monerails.' });
       }
     }
 
