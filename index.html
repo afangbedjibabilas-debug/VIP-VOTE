@@ -707,9 +707,26 @@ function showVotePanel(candidateId, price, currency, candidateName){
    <input id="vote-name-${esc(candidateId)}" type="text" maxlength="120" autocomplete="name" placeholder="Entrez votre nom" value="${esc(currentUser?.full_name||currentUser?.fullName||"")}">
    <label for="vote-email-${esc(candidateId)}">Votre adresse e-mail</label>
    <input id="vote-email-${esc(candidateId)}" type="email" maxlength="254" autocomplete="email" placeholder="exemple@email.com" value="${esc(currentUser?.email||"")}">
+   <label for="vote-country-${esc(candidateId)}">Pays depuis lequel vous payez</label>
+   <select id="vote-country-${esc(candidateId)}" onchange="toggleGuineaPayment('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
+    <option value="">Choisir votre pays</option>
+    <option value="GN">Guinée</option><option value="TG">Togo</option><option value="BJ">Bénin</option>
+    <option value="CI">Côte d’Ivoire</option><option value="SN">Sénégal</option><option value="BF">Burkina Faso</option>
+    <option value="ML">Mali</option><option value="NE">Niger</option><option value="GA">Gabon</option>
+    <option value="CM">Cameroun</option><option value="CG">Congo</option><option value="CD">RDC</option>
+    <option value="GH">Ghana</option><option value="NG">Nigeria</option><option value="OTHER">Autre pays</option>
+   </select>
+   <div id="guinea-payment-fields-${esc(candidateId)}" hidden>
+    <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money guinéen</label>
+    <input id="vote-phone-${esc(candidateId)}" type="tel" maxlength="25" placeholder="Ex. 620000000">
+    <label for="vote-operator-${esc(candidateId)}">Opérateur Mobile Money</label>
+    <select id="vote-operator-${esc(candidateId)}"><option value="">Chargement des opérateurs...</option></select>
+    <p class="muted small">En Guinée, le paiement est traité en GNF par Monerails.</p>
+   </div>
    <label for="vote-quantity-${esc(candidateId)}">Nombre de votes</label>
    <input id="vote-quantity-${esc(candidateId)}" type="number" min="1" max="10000" step="1" value="1" inputmode="numeric" oninput="updateVoteTotal('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
    <div class="vote-total"><span>Total à payer</span><span id="vote-total-${esc(candidateId)}">${money(price,currency)}</span></div>
+   <p id="vote-fx-note-${esc(candidateId)}" class="muted small" hidden></p>
    <button class="btn" id="vote-submit-${esc(candidateId)}" onclick="submitVote('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">Continuer vers le paiement</button>
   </div>`;
  updateVoteTotal(candidateId,price,currency);
@@ -719,21 +736,62 @@ function showVotePanel(candidateId, price, currency, candidateName){
 function updateVoteTotal(candidateId, price, currency){
  const input=document.getElementById("vote-quantity-"+candidateId);
  const total=document.getElementById("vote-total-"+candidateId);
+ const country=document.getElementById("vote-country-"+candidateId)?.value;
+ const note=document.getElementById("vote-fx-note-"+candidateId);
  if(!input||!total)return;
  const quantity=Number(input.value);
- total.textContent=Number.isInteger(quantity)&&quantity>0&&quantity<=10000
-  ?money(quantity*price,currency):"Quantité invalide";
+ if(!Number.isInteger(quantity)||quantity<1||quantity>10000){total.textContent="Quantité invalide";if(note)note.hidden=true;return;}
+ const amount=quantity*price;
+ if(country==="GN" && String(currency).toUpperCase()==="XOF"){
+  total.textContent=money(amount,currency);
+  if(note){note.hidden=false;note.textContent="Conversion en GNF en cours…";}
+  fetch(API+"/api/payments/gnf-quote?amount="+encodeURIComponent(amount))
+   .then(r=>r.json().then(data=>({ok:r.ok,data})))
+   .then(({ok,data})=>{if(!ok)throw new Error(data.error||"Taux indisponible");
+    if(note){note.hidden=false;note.textContent="Montant estimé : "+Number(data.amount_gnf).toLocaleString("fr-FR")+" GNF (taux du "+data.rate_date+"). Le montant final sera confirmé avant paiement.";}
+   }).catch(err=>{if(note){note.hidden=false;note.textContent=err.message;}});
+ }else{total.textContent=money(amount,currency);if(note)note.hidden=true;}
+}
+
+async function toggleGuineaPayment(candidateId, price, currency){
+ const country=document.getElementById("vote-country-"+candidateId)?.value;
+ const fields=document.getElementById("guinea-payment-fields-"+candidateId);
+ if(fields)fields.hidden=country!=="GN";
+ if(country==="GN"){
+  const select=document.getElementById("vote-operator-"+candidateId);
+  if(select && select.dataset.loaded!=="yes"){
+   select.innerHTML='<option value="">Chargement...</option>';
+   try{
+    const response=await fetch(API+"/api/payments/monerails/operators");
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
+    const operators=data.operators||[];
+    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}">${esc(op.name||op.code)}</option>`).join("");
+    select.dataset.loaded="yes";
+    if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
+   }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
+  }
+ }
+ updateVoteTotal(candidateId,price,currency);
 }
 
 async function submitVote(candidateId, price, currency){
  const nameInput=document.getElementById("vote-name-"+candidateId);
  const emailInput=document.getElementById("vote-email-"+candidateId);
  const input=document.getElementById("vote-quantity-"+candidateId);
+ const countryInput=document.getElementById("vote-country-"+candidateId);
+ const phoneInput=document.getElementById("vote-phone-"+candidateId);
+ const operatorInput=document.getElementById("vote-operator-"+candidateId);
  const button=document.getElementById("vote-submit-"+candidateId);
  const name=String(nameInput?.value||"").trim();
  const email=String(emailInput?.value||"").trim().toLowerCase();
  const quantity=Number(input?.value);
+ const paymentCountry=String(countryInput?.value||"").trim();
+ const phone=String(phoneInput?.value||"").trim();
+ const operator=String(operatorInput?.value||"").trim();
 
+ if(!paymentCountry){message("Veuillez choisir votre pays de paiement.",true);countryInput?.focus();return;}
+ if(paymentCountry==="GN" && (!phone || !operator)){message("Pour la Guinée, indiquez votre numéro Mobile Money et votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
  if(!name||name.length>120){
   message("Veuillez saisir votre nom (120 caractères maximum).",true);
   nameInput?.focus();
@@ -760,8 +818,14 @@ async function submitVote(candidateId, price, currency){
   const result=await api("/api/votes/prepare",{
    method:"POST",
    skipAuth:true,
-   body:JSON.stringify({candidateId,quantity,name,email})
+   body:JSON.stringify({candidateId,quantity,name,email,paymentCountry,phone,operator})
   });
+  if(result.provider==="MONERAILS"){
+   if(result.payment_url){window.location.href=result.payment_url;return;}
+   message("Demande envoyée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. "+(result.next_action?.message||"Validez la demande sur votre téléphone. Les votes seront ajoutés après confirmation du paiement."));
+   if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
+   return;
+  }
   if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
   window.location.href=result.checkout_url;
  }catch(err){
