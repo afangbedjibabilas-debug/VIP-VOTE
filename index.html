@@ -765,10 +765,10 @@ async function toggleGuineaPayment(candidateId, price, currency){
     const response=await fetch(API+"/api/payments/monerails/operators");
     const data=await response.json();
     if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
-    const operators=Array.isArray(data.operators)?data.operators:[];
-    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.filter(op=>op&&op.code).map(op=>`<option value="${esc(String(op.code).toUpperCase())}">${esc(op.name||op.code)}</option>`).join("");
+    const operators=data.operators||[];
+    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}">${esc(op.name||op.code)}</option>`).join("");
     select.dataset.loaded="yes";
-    if(!operators.some(op=>op&&op.code)){select.innerHTML='<option value="">Aucun opérateur disponible pour le moment</option>';select.dataset.loaded="no";}
+    if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
    }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
   }
  }
@@ -822,16 +822,21 @@ async function submitVote(candidateId, price, currency){
   });
   if(result.provider==="MONERAILS"){
    if(result.payment_url){window.location.href=result.payment_url;return;}
-   const action=result.next_action||{};
-   let instruction=action.message||"Validez la demande sur votre téléphone.";
-   if(action.ussd_code)instruction+="\nCode USSD à composer : "+action.ussd_code;
-   message("Demande envoyée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. "+instruction);
-   if(result.status==="requires_otp" || action.type==="otp"){
-    const otp=window.prompt((action.message||"Saisissez le code de validation reçu ou généré après le code USSD indiqué.")+ (action.ussd_code?"\nCode USSD : "+action.ussd_code:"" )+"\nCode (4 à 8 chiffres) :");
-    if(otp!==null){
-     const auth=await api("/api/payments/monerails/"+encodeURIComponent(result.vote.id)+"/authorize",{method:"POST",skipAuth:true,body:JSON.stringify({otp:String(otp).trim()})});
-     message(auth.message||"Code transmis. Attendez la confirmation du paiement.");
+   const voteId=result.vote?.id;
+   const isOrange=operator.toUpperCase()==="ORANGE";
+   const panel=document.getElementById("vote-panel-"+candidateId);
+   if(isOrange && voteId && panel){
+    let otpBox=document.getElementById("monerails-otp-"+voteId);
+    if(!otpBox){
+     otpBox=document.createElement("div");
+     otpBox.id="monerails-otp-"+voteId;
+     otpBox.className="notice";
+     otpBox.innerHTML=`<strong>Validation Orange Money</strong><p>Un code OTP vous a été envoyé. Saisissez-le pour autoriser le paiement.</p><label for="monerails-otp-code-${voteId}">Code OTP</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Votre code OTP"><button class="btn" type="button" onclick="authorizeMonerailsVote(${JSON.stringify(String(voteId))},${JSON.stringify(String(candidateId))})">Valider le paiement</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
+     panel.appendChild(otpBox);
     }
+    message("Demande créée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. Le paiement Orange Money attend votre code OTP.");
+   }else{
+    message("Demande envoyée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. Validez la demande MTN sur votre téléphone. Les votes seront ajoutés après confirmation du paiement.");
    }
    if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
@@ -844,6 +849,28 @@ async function submitVote(candidateId, price, currency){
    button.disabled=false;
    button.textContent="Continuer vers le paiement";
   }
+ }
+}
+
+
+async function authorizeMonerailsVote(voteId,candidateId){
+ const input=document.getElementById("monerails-otp-code-"+voteId);
+ const status=document.getElementById("monerails-otp-status-"+voteId);
+ const otp=String(input?.value||"").trim();
+ if(!/^\d{4,8}$/.test(otp)){message("Veuillez saisir le code OTP reçu par SMS.",true);input?.focus();return;}
+ const button=input?.parentElement?.querySelector("button");
+ if(button){button.disabled=true;button.textContent="Validation en cours...";}
+ try{
+  const result=await api("/api/payments/monerails/"+encodeURIComponent(voteId)+"/authorize",{
+   method:"POST",skipAuth:true,body:JSON.stringify({otp})
+  });
+  if(status)status.textContent=result.message||"Code transmis. En attente de confirmation du paiement.";
+  if(input)input.disabled=true;
+  if(button){button.textContent="Code transmis";}
+  message("Code OTP transmis à Monerails. Les votes seront ajoutés après confirmation du paiement.");
+ }catch(err){
+  if(status)status.textContent=err.message||"Code refusé. Vérifiez le code et réessayez.";
+  if(button){button.disabled=false;button.textContent="Réessayer la validation";}
  }
 }
 
