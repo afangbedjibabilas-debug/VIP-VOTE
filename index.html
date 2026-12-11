@@ -783,7 +783,7 @@ async function toggleGuineaPayment(candidateId, price, currency){
     const data=await response.json();
     if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
     const operators=data.operators||[];
-    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}">${esc(op.name||op.code)}</option>`).join("");
+    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}" data-ussd-code="${esc(op.ussd_code||"")}">${esc(op.name||op.code)}</option>`).join("");
     select.dataset.loaded="yes";
     if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
    }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
@@ -806,6 +806,8 @@ async function submitVote(candidateId, price, currency){
  const paymentCountry=String(countryInput?.value||"").trim();
  const phone=String(phoneInput?.value||"").trim();
  const operator=String(operatorInput?.value||"").trim();
+ const selectedOperatorOption=operatorInput?.selectedOptions?.[0];
+ const selectedUssdCode=String(selectedOperatorOption?.dataset?.ussdCode||"").trim();
 
  if(!paymentCountry){message("Veuillez choisir votre pays de paiement.",true);countryInput?.focus();return;}
  if(paymentCountry==="GN" && (!phone || !operator)){message("Pour la Guinée, indiquez votre numéro Mobile Money et votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
@@ -848,7 +850,7 @@ async function submitVote(candidateId, price, currency){
      otpBox=document.createElement("div");
      otpBox.id="monerails-otp-"+voteId;
      otpBox.className="notice";
-     const ussdCode=String(result.ussd_code||result.next_action?.ussd_code||"").trim();
+     const ussdCode=String(selectedUssdCode||result.ussd_code||result.next_action?.ussd_code||"").trim();
      const ussdHtml=ussdCode
       ? `<div class="notice"><strong>Étape 1 — Obtenir votre code OTP</strong><p>Composez le code USSD indiqué par Monerails sur le téléphone associé à votre compte Orange Money, puis suivez les instructions pour obtenir votre code OTP.</p><p style="font-size:22px;font-weight:800;letter-spacing:.04em;text-align:center">${esc(ussdCode)}</p></div>`
       : `<div class="notice"><strong>Étape 1 — Obtenir votre code OTP</strong><p>Le code USSD n’a pas été communiqué par Monerails pour cette demande. Veuillez réessayer ou contacter l’assistance Monerails. Ne composez pas un code non confirmé.</p></div>`;
