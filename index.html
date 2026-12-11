@@ -295,10 +295,9 @@ footer{text-align:center;padding:30px 15px 36px;color:var(--muted);font-size:13p
     <div class="formgrid">
      <div><label>Pays</label><input name="country" required></div>
      <div><label>Prix du vote</label><input type="number" name="votePrice" min="0" value="0" required></div>
-     <div><label>Devise</label>
-      <select name="currency">
-       <option>XOF</option><option>XAF</option><option>GHS</option><option>NGN</option><option>GNF</option><option>USD</option>
-      </select>
+     <div><label>Devise de référence</label>
+      <select name="currency" disabled><option value="XOF" selected>FCFA (XOF)</option></select>
+      <small class="muted">SASPAY convertira le paiement vers la monnaie locale si disponible.</small>
      </div>
      <div><label>Date de début</label><input type="datetime-local" name="startAt" required></div>
      <div><label>Date de fin</label><input type="datetime-local" name="endAt" required></div>
@@ -707,26 +706,9 @@ function showVotePanel(candidateId, price, currency, candidateName){
    <input id="vote-name-${esc(candidateId)}" type="text" maxlength="120" autocomplete="name" placeholder="Entrez votre nom" value="${esc(currentUser?.full_name||currentUser?.fullName||"")}">
    <label for="vote-email-${esc(candidateId)}">Votre adresse e-mail</label>
    <input id="vote-email-${esc(candidateId)}" type="email" maxlength="254" autocomplete="email" placeholder="exemple@email.com" value="${esc(currentUser?.email||"")}">
-   <label for="vote-country-${esc(candidateId)}">Pays depuis lequel vous payez</label>
-   <select id="vote-country-${esc(candidateId)}" onchange="toggleGuineaPayment('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
-    <option value="">Choisir votre pays</option>
-    <option value="GN">Guinée</option><option value="TG">Togo</option><option value="BJ">Bénin</option>
-    <option value="CI">Côte d’Ivoire</option><option value="SN">Sénégal</option><option value="BF">Burkina Faso</option>
-    <option value="ML">Mali</option><option value="NE">Niger</option><option value="GA">Gabon</option>
-    <option value="CM">Cameroun</option><option value="CG">Congo</option><option value="CD">RDC</option>
-    <option value="GH">Ghana</option><option value="NG">Nigeria</option><option value="OTHER">Autre pays</option>
-   </select>
-   <div id="guinea-payment-fields-${esc(candidateId)}" hidden>
-    <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money guinéen</label>
-    <input id="vote-phone-${esc(candidateId)}" type="tel" maxlength="25" placeholder="Ex. 620000000">
-    <label for="vote-operator-${esc(candidateId)}">Opérateur Mobile Money</label>
-    <select id="vote-operator-${esc(candidateId)}"><option value="">Chargement des opérateurs...</option></select>
-    <p class="muted small">En Guinée, le paiement est traité en GNF par Monerails.</p>
-   </div>
    <label for="vote-quantity-${esc(candidateId)}">Nombre de votes</label>
    <input id="vote-quantity-${esc(candidateId)}" type="number" min="1" max="10000" step="1" value="1" inputmode="numeric" oninput="updateVoteTotal('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
    <div class="vote-total"><span>Total à payer</span><span id="vote-total-${esc(candidateId)}">${money(price,currency)}</span></div>
-   <p id="vote-fx-note-${esc(candidateId)}" class="muted small" hidden></p>
    <button class="btn" id="vote-submit-${esc(candidateId)}" onclick="submitVote('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">Continuer vers le paiement</button>
   </div>`;
  updateVoteTotal(candidateId,price,currency);
@@ -736,62 +718,21 @@ function showVotePanel(candidateId, price, currency, candidateName){
 function updateVoteTotal(candidateId, price, currency){
  const input=document.getElementById("vote-quantity-"+candidateId);
  const total=document.getElementById("vote-total-"+candidateId);
- const country=document.getElementById("vote-country-"+candidateId)?.value;
- const note=document.getElementById("vote-fx-note-"+candidateId);
  if(!input||!total)return;
  const quantity=Number(input.value);
- if(!Number.isInteger(quantity)||quantity<1||quantity>10000){total.textContent="Quantité invalide";if(note)note.hidden=true;return;}
- const amount=quantity*price;
- if(country==="GN" && String(currency).toUpperCase()==="XOF"){
-  total.textContent=money(amount,currency);
-  if(note){note.hidden=false;note.textContent="Conversion en GNF en cours…";}
-  fetch(API+"/api/payments/gnf-quote?amount="+encodeURIComponent(amount))
-   .then(r=>r.json().then(data=>({ok:r.ok,data})))
-   .then(({ok,data})=>{if(!ok)throw new Error(data.error||"Taux indisponible");
-    if(note){note.hidden=false;note.textContent="Montant estimé : "+Number(data.amount_gnf).toLocaleString("fr-FR")+" GNF (taux du "+data.rate_date+"). Le montant final sera confirmé avant paiement.";}
-   }).catch(err=>{if(note){note.hidden=false;note.textContent=err.message;}});
- }else{total.textContent=money(amount,currency);if(note)note.hidden=true;}
-}
-
-async function toggleGuineaPayment(candidateId, price, currency){
- const country=document.getElementById("vote-country-"+candidateId)?.value;
- const fields=document.getElementById("guinea-payment-fields-"+candidateId);
- if(fields)fields.hidden=country!=="GN";
- if(country==="GN"){
-  const select=document.getElementById("vote-operator-"+candidateId);
-  if(select && select.dataset.loaded!=="yes"){
-   select.innerHTML='<option value="">Chargement...</option>';
-   try{
-    const response=await fetch(API+"/api/payments/monerails/operators");
-    const data=await response.json();
-    if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
-    const operators=Array.isArray(data.operators)?data.operators:[];
-    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.filter(op=>op&&op.code).map(op=>`<option value="${esc(String(op.code).toUpperCase())}">${esc(op.name||op.code)}</option>`).join("");
-    select.dataset.loaded="yes";
-    if(!operators.some(op=>op&&op.code)){select.innerHTML='<option value="">Aucun opérateur disponible pour le moment</option>';select.dataset.loaded="no";}
-   }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
-  }
- }
- updateVoteTotal(candidateId,price,currency);
+ total.textContent=Number.isInteger(quantity)&&quantity>0&&quantity<=10000
+  ?money(quantity*price,currency):"Quantité invalide";
 }
 
 async function submitVote(candidateId, price, currency){
  const nameInput=document.getElementById("vote-name-"+candidateId);
  const emailInput=document.getElementById("vote-email-"+candidateId);
  const input=document.getElementById("vote-quantity-"+candidateId);
- const countryInput=document.getElementById("vote-country-"+candidateId);
- const phoneInput=document.getElementById("vote-phone-"+candidateId);
- const operatorInput=document.getElementById("vote-operator-"+candidateId);
  const button=document.getElementById("vote-submit-"+candidateId);
  const name=String(nameInput?.value||"").trim();
  const email=String(emailInput?.value||"").trim().toLowerCase();
  const quantity=Number(input?.value);
- const paymentCountry=String(countryInput?.value||"").trim();
- const phone=String(phoneInput?.value||"").trim();
- const operator=String(operatorInput?.value||"").trim();
 
- if(!paymentCountry){message("Veuillez choisir votre pays de paiement.",true);countryInput?.focus();return;}
- if(paymentCountry==="GN" && (!phone || !operator)){message("Pour la Guinée, indiquez votre numéro Mobile Money et votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
  if(!name||name.length>120){
   message("Veuillez saisir votre nom (120 caractères maximum).",true);
   nameInput?.focus();
@@ -818,24 +759,8 @@ async function submitVote(candidateId, price, currency){
   const result=await api("/api/votes/prepare",{
    method:"POST",
    skipAuth:true,
-   body:JSON.stringify({candidateId,quantity,name,email,paymentCountry,phone,operator})
+   body:JSON.stringify({candidateId,quantity,name,email})
   });
-  if(result.provider==="MONERAILS"){
-   if(result.payment_url){window.location.href=result.payment_url;return;}
-   const action=result.next_action||{};
-   let instruction=action.message||"Validez la demande sur votre téléphone.";
-   if(action.ussd_code)instruction+="\nCode USSD à composer : "+action.ussd_code;
-   message("Demande envoyée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. "+instruction);
-   if(result.status==="requires_otp" || action.type==="otp"){
-    const otp=window.prompt((action.message||"Saisissez le code de validation reçu ou généré après le code USSD indiqué.")+ (action.ussd_code?"\nCode USSD : "+action.ussd_code:"" )+"\nCode (4 à 8 chiffres) :");
-    if(otp!==null){
-     const auth=await api("/api/payments/monerails/"+encodeURIComponent(result.vote.id)+"/authorize",{method:"POST",skipAuth:true,body:JSON.stringify({otp:String(otp).trim()})});
-     message(auth.message||"Code transmis. Attendez la confirmation du paiement.");
-    }
-   }
-   if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
-   return;
-  }
   if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
   window.location.href=result.checkout_url;
  }catch(err){
@@ -935,7 +860,7 @@ async function loadOrganizerDashboard(){
   const totals={votes:0,transactions:0,pendingTransactions:0,revenue:{},available:{},pending:{}};
   const add=(target,currency,value)=>{const key=String(currency||"XOF").toUpperCase();target[key]=(target[key]||0)+Number(value||0)};
   rows.forEach(c=>{
-   const currency=String(c.currency||"XOF").toUpperCase();
+   const currency="XOF";
    totals.votes+=Number(c.total_votes||0);
    totals.transactions+=Number(c.confirmed_transactions||0);
    totals.pendingTransactions+=Number(c.pending_transactions||0);
@@ -950,10 +875,10 @@ async function loadOrganizerDashboard(){
    <div class="organizer-kpi available"><small>DISPONIBLE</small>${moneyLines(totals.available)}</div>
    <div class="organizer-kpi pending"><small>EN ATTENTE</small>${moneyLines(totals.pending)}<div class="organizer-currency-line">${totals.pendingTransactions.toLocaleString("fr-FR")} paiement(s) à confirmer</div></div>`;
   const currencySelect=document.getElementById("withdrawalCurrency");
-  if(currencySelect){const currencies=[...new Set(rows.map(c=>String(c.currency||"XOF").toUpperCase()))];currencySelect.innerHTML=currencies.map(cur=>`<option value="${esc(cur)}">${esc(cur)}</option>`).join("")||'<option value="XOF">XOF</option>';}
+  if(currencySelect){currencySelect.innerHTML='<option value="XOF">XOF</option>';}
   await loadOrganizerWithdrawals();
   table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Disponible</th><th>En attente</th></tr></thead><tbody>${rows.map(c=>{
-   const cur=String(c.currency||"XOF").toUpperCase();
+   const cur="XOF";
    return `<tr><td><strong>${esc(c.title)}</strong></td><td>${esc(c.status)}</td><td>${Number(c.total_votes||0).toLocaleString("fr-FR")}</td><td>${money(c.gross_amount,cur)}</td><td><strong>${money(c.available_amount,cur)}</strong></td><td>${money(c.pending_amount,cur)}</td></tr>`;
   }).join("")}</tbody></table>`:"<p>Aucune compétition n'est encore associée à votre compte.</p>";
  }catch(err){
@@ -1148,7 +1073,7 @@ async function editCompetition(id){
      <label>Pays</label><input name="country" value="${esc(c.country||"")}">
      <div class="formgrid">
       <div><label>Prix du vote</label><input type="number" name="votePrice" min="0.01" step="0.01" required value="${Number(c.vote_price||0)}"></div>
-      <div><label>Devise</label><select name="currency">${["XOF","XAF","GHS","NGN","GNF","USD"].map(v=>`<option ${String(c.currency||"XOF").toUpperCase()===v?"selected":""}>${v}</option>`).join("")}</select></div>
+      <div><label>Devise de référence</label><select name="currency" disabled><option value="XOF" selected>FCFA (XOF)</option></select><small>Les paiements étrangers sont convertis par SASPAY.</small></div>
       <div><label>Date de début</label><input type="datetime-local" name="startAt" value="${dateValue(c.start_at)}"></div>
       <div><label>Date de fin</label><input type="datetime-local" name="endAt" value="${dateValue(c.end_at)}"></div>
      </div>
