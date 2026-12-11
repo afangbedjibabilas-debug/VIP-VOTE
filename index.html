@@ -765,10 +765,10 @@ async function toggleGuineaPayment(candidateId, price, currency){
     const response=await fetch(API+"/api/payments/monerails/operators");
     const data=await response.json();
     if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
-    const operators=data.operators||[];
-    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}">${esc(op.name||op.code)}</option>`).join("");
+    const operators=Array.isArray(data.operators)?data.operators:[];
+    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.filter(op=>op&&op.code).map(op=>`<option value="${esc(String(op.code).toUpperCase())}">${esc(op.name||op.code)}</option>`).join("");
     select.dataset.loaded="yes";
-    if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
+    if(!operators.some(op=>op&&op.code)){select.innerHTML='<option value="">Aucun opérateur disponible pour le moment</option>';select.dataset.loaded="no";}
    }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
   }
  }
@@ -822,7 +822,17 @@ async function submitVote(candidateId, price, currency){
   });
   if(result.provider==="MONERAILS"){
    if(result.payment_url){window.location.href=result.payment_url;return;}
-   message("Demande envoyée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. "+(result.next_action?.message||"Validez la demande sur votre téléphone. Les votes seront ajoutés après confirmation du paiement."));
+   const action=result.next_action||{};
+   let instruction=action.message||"Validez la demande sur votre téléphone.";
+   if(action.ussd_code)instruction+="\nCode USSD à composer : "+action.ussd_code;
+   message("Demande envoyée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. "+instruction);
+   if(result.status==="requires_otp" || action.type==="otp"){
+    const otp=window.prompt((action.message||"Saisissez le code de validation reçu ou généré après le code USSD indiqué.")+ (action.ussd_code?"\nCode USSD : "+action.ussd_code:"" )+"\nCode (4 à 8 chiffres) :");
+    if(otp!==null){
+     const auth=await api("/api/payments/monerails/"+encodeURIComponent(result.vote.id)+"/authorize",{method:"POST",skipAuth:true,body:JSON.stringify({otp:String(otp).trim()})});
+     message(auth.message||"Code transmis. Attendez la confirmation du paiement.");
+    }
+   }
    if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
   }
