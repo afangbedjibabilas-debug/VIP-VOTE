@@ -164,6 +164,133 @@ async function findVoteFromSaspayWebhook(data) {
   return null;
 }
 
+// OUTILS MONERAILS : taux XOF/GNF et confirmation sécurisée des encaissements
+async function getXofToGnfRate() {
+  const response = await fetch('https://open-rates.currencyfreaks.com/rates?base=USD', {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!response.ok) throw new Error(`Service de change indisponible (HTTP ${response.status})`);
+  const payload = await response.json();
+  const xof = Number(payload?.rates?.XOF);
+  const gnf = Number(payload?.rates?.GNF);
+  const rate = gnf / xof;
+  if (!Number.isFinite(rate) || rate <= 0 || !payload?.date) {
+    throw new Error('Taux XOF/GNF absent ou invalide');
+  }
+  return { rate, date: payload.date, source: 'CurrencyFreaks Open Rates' };
+}
+
+function verifyMonerailsSignature(rawBody, header, secret) {
+  if (!rawBody || !header || !secret) return false;
+  let timestamp = '';
+  const signatures = [];
+  for (const item of String(header).split(',')) {
+    const i = item.indexOf('=');
+    if (i <= 0) continue;
+    const key = item.slice(0, i).trim();
+    const value = item.slice(i + 1).trim();
+    if (key === 't') timestamp = value;
+    if (key === 'v1') signatures.push(value);
+  }
+  if (!/^\d+$/.test(timestamp) || !signatures.length ||
+      Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
+  const expected = crypto.createHmac('sha256', secret)
+    .update(`${timestamp}.`).update(rawBody).digest();
+  return signatures.some(signature => {
+    if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
+    const received = Buffer.from(signature, 'hex');
+    return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+  });
+}
+
+app.get('/api/payments/monerails/operators', asyncHandler(async (req, res) => {
+  const key = process.env.MONERAILS_API_KEY;
+  if (!key) return res.status(503).json({ error: 'Monerails n’est pas encore configuré.' });
+  const response = await fetch('https://api.monerails.com/v1/operators?currency=GNF&country=GN', {
+    headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000)
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) return res.status(502).json({ error: payload?.error?.message || 'Impossible de charger les opérateurs Monerails.' });
+  res.json({ operators: payload.data || [] });
+}));
+
+app.get('/api/payments/gnf-quote', asyncHandler(async (req, res) => {
+  const amountXof = Number(req.query.amount);
+  if (!Number.isFinite(amountXof) || amountXof <= 0 || amountXof > 100000000) {
+    return res.status(400).json({ error: 'Montant FCFA invalide.' });
+  }
+  const quote = await getXofToGnfRate();
+  res.json({ amount_xof: amountXof, amount_gnf: Math.ceil(amountXof * quote.rate),
+    rate: quote.rate, rate_date: quote.date, source: quote.source, currency: 'GNF' });
+}));
+
+app.post('/api/webhooks/monerails', asyncHandler(async (req, res) => {
+  const secret = process.env.MONERAILS_WEBHOOK_SECRET;
+  if (!secret) return res.status(503).json({ error: 'Webhook Monerails non configuré.' });
+  if (!verifyMonerailsSignature(req.rawBody, req.get('Monerail-Signature'), secret)) {
+    return res.status(401).json({ error: 'Signature Monerails invalide ou expirée.' });
+  }
+  const event = req.body || {};
+  const type = String(event.type || req.get('Monerail-Event-Type') || '');
+  const collection = event?.data?.object;
+  if (!event.id || !collection?.id) return res.status(400).json({ error: 'Événement Monerails incomplet.' });
+  if (!['collection.succeeded', 'collection.failed', 'collection.expired'].includes(type)) {
+    return res.status(200).json({ received: true, ignored: true });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(`
+      SELECT id, quantity, amount, currency, charged_amount, charged_currency, status
+      FROM vote_transactions
+      WHERE payment_provider = 'MONERAILS' AND provider_reference = $1
+      FOR UPDATE
+    `, [String(collection.id)]);
+    if (!result.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(503).json({ error: 'Vote Monerails introuvable, nouvelle tentative requise.' });
+    }
+    const vote = result.rows[0];
+    if (vote.status === 'confirmed') {
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, already_confirmed: true, vote_id: vote.id });
+    }
+    if (vote.status !== 'pending') {
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, ignored: true, vote_id: vote.id });
+    }
+    if (type === 'collection.succeeded') {
+      const paidAmount = Number(collection.amount);
+      const paidCurrency = String(collection.currency || '').toUpperCase();
+      const expectedGnf = Number(vote.charged_amount);
+      if (collection.status !== 'succeeded' || paidCurrency !== 'GNF' ||
+          !Number.isInteger(paidAmount) || paidAmount !== expectedGnf) {
+        await client.query('ROLLBACK');
+        console.error('Paiement Monerails non conforme', { voteId: vote.id, paidAmount, expectedGnf, paidCurrency });
+        return res.status(400).json({ error: 'Montant ou devise du paiement Monerails non conforme.' });
+      }
+      await client.query(`
+        UPDATE vote_transactions
+        SET status='confirmed', confirmed_at=COALESCE(confirmed_at,NOW()),
+            provider_transaction_id=$2, net_amount=$3
+        WHERE id=$1 AND status='pending'
+      `, [vote.id, String(collection.id), Number(collection.net ?? paidAmount)]);
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, confirmed: true, vote_id: vote.id, quantity: vote.quantity });
+    }
+    await client.query(`UPDATE vote_transactions SET status='failed', provider_transaction_id=$2 WHERE id=$1 AND status='pending'`,
+      [vote.id, String(collection.id)]);
+    await client.query('COMMIT');
+    return res.status(200).json({ received: true, failed: true, vote_id: vote.id });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally { client.release(); }
+}));
+
 // Vérification de disponibilité du webhook SASPAY
 app.get('/api/webhooks/saspay', (req, res) => {
   return res.status(200).json({
@@ -532,7 +659,13 @@ async function initializeDatabase() {
   ADD COLUMN IF NOT EXISTS provider_transaction_id VARCHAR(255),
   ADD COLUMN IF NOT EXISTS charged_amount NUMERIC(18,2),
   ADD COLUMN IF NOT EXISTS net_amount NUMERIC(18,2),
-  ADD COLUMN IF NOT EXISTS charged_currency VARCHAR(10);
+  ADD COLUMN IF NOT EXISTS charged_currency VARCHAR(10),
+  ADD COLUMN IF NOT EXISTS payment_country VARCHAR(2),
+  ADD COLUMN IF NOT EXISTS payer_phone VARCHAR(40),
+  ADD COLUMN IF NOT EXISTS payment_operator VARCHAR(80),
+  ADD COLUMN IF NOT EXISTS fx_rate NUMERIC(24,10),
+  ADD COLUMN IF NOT EXISTS fx_rate_source VARCHAR(80),
+  ADD COLUMN IF NOT EXISTS fx_rate_at TIMESTAMPTZ;
 
     ALTER TABLE jury_scores
       ADD COLUMN IF NOT EXISTS phase VARCHAR(10) NOT NULL DEFAULT 'after',
@@ -1595,199 +1728,146 @@ app.post('/api/votes/prepare', optionalAuthenticate,
   asyncHandler(async (req, res) => {
     const candidateId = req.body.candidateId;
     const quantity = Number(req.body.quantity);
+    const voterName = clean(req.body.name || (req.user && req.user.full_name));
+    const voterEmail = clean(req.body.email || (req.user && req.user.email)).toLowerCase();
+    const paymentCountry = String(req.body.paymentCountry || '').trim().toUpperCase();
+    const phone = clean(req.body.phone);
+    const operator = clean(req.body.operator).toUpperCase();
 
-    const voterName = clean(
-      req.body.name || (req.user && req.user.full_name)
-    );
-    const voterEmail = clean(
-      req.body.email || (req.user && req.user.email)
-    ).toLowerCase();
-
-    if (
-      !validId(candidateId) ||
-      !Number.isInteger(quantity) ||
-      quantity < 1 || quantity > 10000 ||
-      !voterName || voterName.length > 120 ||
-      voterEmail.length > 254 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(voterEmail)
-    ) {
-      return res.status(400).json({
-        error: 'Nom, adresse e-mail, candidat ou nombre de votes invalide'
-      });
+    if (!validId(candidateId) || !Number.isInteger(quantity) || quantity < 1 || quantity > 10000 ||
+        !voterName || voterName.length > 120 || voterEmail.length > 254 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(voterEmail)) {
+      return res.status(400).json({ error: 'Nom, adresse e-mail, candidat ou nombre de votes invalide' });
     }
 
-    const apiKey = process.env.SASPAY_API_KEY;
-    const baseUrl = (
-      process.env.SASPAY_BASE_URL || 'https://api.saspay.me/api/v1'
-    ).replace(/\/+$/, '');
-
-    if (!apiKey) {
-      return res.status(500).json({
-        error: 'Configuration SASPAY manquante'
-      });
-    }
-
-    // Seules les compétitions publiées et dans leur période de vote acceptent
-    // une nouvelle demande de paiement.
     const candidateResult = await pool.query(`
-      SELECT ca.id,
-             cat.competition_id,
-             comp.status AS competition_status,
-             comp.vote_price,
-             comp.currency,
-             comp.start_at,
-             comp.end_at
+      SELECT ca.id, cat.competition_id, comp.status AS competition_status,
+             comp.vote_price, comp.currency, comp.start_at, comp.end_at
       FROM candidates ca
       JOIN categories cat ON cat.id = ca.category_id
       JOIN competitions comp ON comp.id = cat.competition_id
       WHERE ca.id = $1
     `, [candidateId]);
-
     const candidate = candidateResult.rows[0];
-
     if (!candidate || candidate.competition_status !== 'published') {
-      return res.status(400).json({
-        error: 'Vote indisponible : la compétition n’est pas publiée ou est clôturée'
-      });
+      return res.status(400).json({ error: 'Vote indisponible : la compétition n’est pas publiée ou est clôturée' });
     }
-
     const now = Date.now();
-    if (
-      (candidate.start_at && now < Date.parse(candidate.start_at)) ||
-      (candidate.end_at && now > Date.parse(candidate.end_at))
-    ) {
-      return res.status(400).json({
-        error: 'La période de vote est fermée'
-      });
+    if ((candidate.start_at && now < Date.parse(candidate.start_at)) ||
+        (candidate.end_at && now > Date.parse(candidate.end_at))) {
+      return res.status(400).json({ error: 'La période de vote est fermée' });
     }
 
     const amount = Number(candidate.vote_price) * quantity;
     const currency = String(candidate.currency || '').toUpperCase();
-
-    if (
-      !Number.isFinite(amount) || amount <= 0 ||
-      !/^[A-Z]{3}$/.test(currency)
-    ) {
-      return res.status(400).json({
-        error: 'Montant ou devise invalide'
-      });
+    if (!Number.isFinite(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(currency)) {
+      return res.status(400).json({ error: 'Montant ou devise de la compétition invalide' });
     }
 
-    // Le vote reste pending : aucun classement ni revenu n'est crédité
-    // avant la confirmation serveur du paiement SASPAY.
-    const voteResult = await pool.query(`
-      INSERT INTO vote_transactions
-        (voter_id, voter_name, voter_email, candidate_id, competition_id,
-         quantity, amount, currency, payment_provider, status)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'SASPAY', 'pending')
-      RETURNING id, candidate_id, competition_id, quantity, amount,
-                currency, voter_name, voter_email, status, created_at
-    `, [
-      req.user ? req.user.id : null,
-      voterName,
-      voterEmail,
-      candidateId,
-      candidate.competition_id,
-      quantity,
-      amount,
-      currency
-    ]);
+    // La Guinée utilise Monerails uniquement. Les autres pays gardent le flux SASPAY existant.
+    if (paymentCountry === 'GN') {
+      if (currency !== 'XOF') return res.status(400).json({ error: 'Les compétitions destinées à la Guinée doivent être tarifées en FCFA (XOF).' });
+      if (!/^\+?[0-9][0-9\s().-]{7,19}$/.test(phone) || !/^[A-Z0-9_-]{2,80}$/.test(operator)) {
+        return res.status(400).json({ error: 'Pour payer depuis la Guinée, indiquez un numéro Mobile Money et choisissez votre opérateur.' });
+      }
+      const apiKey = process.env.MONERAILS_API_KEY;
+      if (!apiKey) return res.status(503).json({ error: 'Paiement Monerails Guinée non configuré.' });
+      const quote = await getXofToGnfRate();
+      const amountGnf = Math.ceil(amount * quote.rate);
+      if (!Number.isSafeInteger(amountGnf) || amountGnf <= 0) return res.status(500).json({ error: 'Conversion XOF/GNF invalide.' });
 
-    const vote = voteResult.rows[0];
-
-    try {
-      const paymentResponse = await fetch(
-        `${baseUrl}/checkout-sessions/`,
-        {
+      const inserted = await pool.query(`
+        INSERT INTO vote_transactions
+          (voter_id,voter_name,voter_email,candidate_id,competition_id,quantity,amount,currency,
+           payment_provider,status,charged_amount,charged_currency,payment_country,payer_phone,
+           payment_operator,fx_rate,fx_rate_source,fx_rate_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'XOF','MONERAILS','pending',$8,'GNF','GN',$9,$10,$11,$12,$13::timestamptz)
+        RETURNING id,candidate_id,competition_id,quantity,amount,currency,status,charged_amount,charged_currency
+      `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId, candidate.competition_id,
+        quantity, amount, amountGnf, phone.replace(/[\s().-]/g, ''), operator, quote.rate, quote.source, quote.date]);
+      const vote = inserted.rows[0];
+      const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
+      try {
+        const paymentResponse = await fetch(`${baseUrl}/collections`, {
           method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json'
-          },
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json',
+            'Idempotency-Key': `votify-vote-${vote.id}` },
           body: JSON.stringify({
-            amount: amount.toFixed(2),
-            currency,
-            customer_email: voterEmail,
-            customer_name: voterName,
-            description: `Vote VOTIFY - ${quantity} voix`,
-            fee_charge_mode: 'DEDUCTED',
-            metadata: {
-              vote_id: String(vote.id),
-              competition_id: String(candidate.competition_id),
-              candidate_id: String(candidateId),
-              voter_name: voterName,
-              voter_email: voterEmail
-            },
-            ...(process.env.VOTIFY_RETURN_URL
-              ? { return_url: process.env.VOTIFY_RETURN_URL }
-              : {})
+            amount: amountGnf, currency: 'GNF', phone: phone.replace(/[\s().-]/g, ''), operator,
+            customer: { name: voterName, country: 'GN' },
+            description: `VOTIFY - ${quantity} vote(s)`,
+            client_reference: `votify_vote_${vote.id}`,
+            metadata: { vote_id: String(vote.id), competition_id: String(candidate.competition_id), candidate_id: String(candidateId) }
           }),
           signal: AbortSignal.timeout(20000)
+        });
+        const payload = await paymentResponse.json().catch(() => ({}));
+        const collection = payload.data || payload;
+        if (!paymentResponse.ok || !collection.id) {
+          const detail = payload?.error?.message || payload.message || `HTTP ${paymentResponse.status}`;
+          throw new Error(detail);
         }
-      );
+        await pool.query(`UPDATE vote_transactions SET provider_reference=$1 WHERE id=$2 AND status='pending'`,
+          [String(collection.id), vote.id]);
+        return res.status(201).json({
+          message: 'Demande Mobile Money envoyée. Validez le paiement sur votre téléphone.',
+          provider: 'MONERAILS', vote, collection_id: collection.id, status: collection.status,
+          next_action: collection.next_action || null, payment_url: collection.url || null,
+          amount_xof: amount, amount_gnf: amountGnf, exchange_rate: quote.rate, rate_date: quote.date
+        });
+      } catch (error) {
+        await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
+        console.error('Monerails collection error:', error.message);
+        return res.status(502).json({ error: 'Impossible de démarrer le paiement Monerails.', details: error.message });
+      }
+    }
 
+    // Flux SASPAY historique : inchangé pour tous les pays hors Guinée.
+    const apiKey = process.env.SASPAY_API_KEY;
+    const baseUrl = (process.env.SASPAY_BASE_URL || 'https://api.saspay.me/api/v1').replace(/\/+$/, '');
+    if (!apiKey) return res.status(500).json({ error: 'Configuration SASPAY manquante' });
+    const voteResult = await pool.query(`
+      INSERT INTO vote_transactions
+        (voter_id,voter_name,voter_email,candidate_id,competition_id,quantity,amount,currency,payment_provider,status,payment_country)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'SASPAY','pending',$9)
+      RETURNING id,candidate_id,competition_id,quantity,amount,currency,voter_name,voter_email,status,created_at
+    `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId, candidate.competition_id,
+      quantity, amount, currency, paymentCountry || null]);
+    const vote = voteResult.rows[0];
+    try {
+      const paymentResponse = await fetch(`${baseUrl}/checkout-sessions/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          amount: amount.toFixed(2), currency, customer_email: voterEmail, customer_name: voterName,
+          description: `Vote VOTIFY - ${quantity} voix`, fee_charge_mode: 'DEDUCTED',
+          metadata: { vote_id: String(vote.id), competition_id: String(candidate.competition_id),
+            candidate_id: String(candidateId), voter_name: voterName, voter_email: voterEmail },
+          ...(process.env.VOTIFY_RETURN_URL ? { return_url: process.env.VOTIFY_RETURN_URL } : {})
+        }), signal: AbortSignal.timeout(20000)
+      });
       const responseText = await paymentResponse.text();
       let paymentData;
-      try {
-        paymentData = responseText ? JSON.parse(responseText) : {};
-      } catch (_) {
-        paymentData = { raw_response: responseText };
-      }
-
+      try { paymentData = responseText ? JSON.parse(responseText) : {}; }
+      catch (_) { paymentData = { raw_response: responseText }; }
       const session = paymentData.data || paymentData;
-
       if (!paymentResponse.ok) {
-        const details =
-          session.message || session.error || session.detail || session.errors ||
-          paymentData.message || paymentData.error || paymentData.detail ||
-          responseText || 'SASPAY a refusé le paiement';
-        throw new Error(
-          `HTTP ${paymentResponse.status}: ${
-            typeof details === 'string' ? details : JSON.stringify(details)
-          }`
-        );
+        const details = session.message || session.error || session.detail || session.errors ||
+          paymentData.message || paymentData.error || paymentData.detail || responseText || 'SASPAY a refusé le paiement';
+        throw new Error(`HTTP ${paymentResponse.status}: ${typeof details === 'string' ? details : JSON.stringify(details)}`);
       }
-
       const sessionId = session.id || session.session_id;
       const checkoutUrl = session.checkout_url;
-
-      if (
-        !sessionId || !checkoutUrl ||
-        !/^https:\/\//i.test(checkoutUrl)
-      ) {
-        throw new Error(
-          'Réponse SASPAY incomplète : identifiant ou lien de paiement absent'
-        );
+      if (!sessionId || !checkoutUrl || !/^https:\/\//i.test(checkoutUrl)) {
+        throw new Error('Réponse SASPAY incomplète : identifiant ou lien de paiement absent');
       }
-
-      await pool.query(`
-        UPDATE vote_transactions
-        SET provider_reference = $1
-        WHERE id = $2 AND status = 'pending'
-      `, [String(sessionId), vote.id]);
-
-      return res.status(201).json({
-        message: 'Paiement préparé',
-        vote,
-        checkout_url: checkoutUrl
-      });
+      await pool.query(`UPDATE vote_transactions SET provider_reference=$1 WHERE id=$2 AND status='pending'`,
+        [String(sessionId), vote.id]);
+      return res.status(201).json({ message: 'Paiement préparé', vote, checkout_url: checkoutUrl, provider: 'SASPAY' });
     } catch (error) {
-      await pool.query(`
-        UPDATE vote_transactions
-        SET status = 'failed'
-        WHERE id = $1 AND status = 'pending'
-      `, [vote.id]);
-
-      console.error(
-        'SASPAY checkout error:',
-        error.message || JSON.stringify(error)
-      );
-
-      return res.status(502).json({
-        error: 'Impossible de démarrer le paiement SASPAY.',
-        details: error.message || 'Erreur SASPAY inconnue'
-      });
+      await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
+      console.error('SASPAY checkout error:', error.message || JSON.stringify(error));
+      return res.status(502).json({ error: 'Impossible de démarrer le paiement SASPAY.', details: error.message || 'Erreur SASPAY inconnue' });
     }
   })
 );
