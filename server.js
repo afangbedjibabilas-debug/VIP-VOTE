@@ -1807,8 +1807,10 @@ app.post('/api/votes/prepare', optionalAuthenticate,
     // La Guinée utilise Monerails uniquement. Les autres pays gardent le flux SASPAY existant.
     if (paymentCountry === 'GN') {
       if (currency !== 'XOF') return res.status(400).json({ error: 'Les compétitions destinées à la Guinée doivent être tarifées en FCFA (XOF).' });
-      if (!/^\+?[0-9][0-9\s().-]{7,19}$/.test(phone) || !/^[A-Z0-9_-]{2,80}$/.test(operator)) {
-        return res.status(400).json({ error: 'Pour payer depuis la Guinée, indiquez un numéro Mobile Money et choisissez votre opérateur.' });
+      const normalizedPhone = phone.replace(/\D/g, '');
+      const guineanPhone = normalizedPhone.startsWith('224') ? normalizedPhone : `224${normalizedPhone}`;
+      if (!/^224\d{9}$/.test(guineanPhone) || !['MTN', 'ORANGE'].includes(operator)) {
+        return res.status(400).json({ error: 'Pour la Guinée, indiquez un numéro Mobile Money valide (9 chiffres) et choisissez MTN ou Orange Money.' });
       }
       const apiKey = process.env.MONERAILS_API_KEY;
       if (!apiKey) return res.status(503).json({ error: 'Paiement Monerails Guinée non configuré.' });
@@ -1824,7 +1826,7 @@ app.post('/api/votes/prepare', optionalAuthenticate,
         VALUES ($1,$2,$3,$4,$5,$6,$7,'XOF','MONERAILS','pending',$8,'GNF','GN',$9,$10,$11,$12,$13::timestamptz)
         RETURNING id,candidate_id,competition_id,quantity,amount,currency,status,charged_amount,charged_currency
       `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId, candidate.competition_id,
-        quantity, amount, amountGnf, phone.replace(/[\s().-]/g, ''), operator, quote.rate, quote.source, quote.date]);
+        quantity, amount, amountGnf, guineanPhone, operator, quote.rate, quote.source, quote.date]);
       const vote = inserted.rows[0];
       const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
       try {
@@ -1833,11 +1835,13 @@ app.post('/api/votes/prepare', optionalAuthenticate,
           headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json',
             'Idempotency-Key': `votify-vote-${vote.id}` },
           body: JSON.stringify({
-            amount: amountGnf, currency: 'GNF', phone: phone.replace(/[\s().-]/g, ''), operator,
-            customer: { name: voterName, country: 'GN' },
-            description: `VOTIFY - ${quantity} vote(s)`,
-            client_reference: `votify_vote_${vote.id}`,
-            metadata: { vote_id: String(vote.id), competition_id: String(candidate.competition_id), candidate_id: String(candidateId) }
+            amount: amountGnf,
+            currency: 'GNF',
+            country: 'GN',
+            operator,
+            phone: guineanPhone,
+            customer: { name: voterName },
+            client_reference: `votify_vote_${vote.id}`
           }),
           signal: AbortSignal.timeout(20000)
         });
