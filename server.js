@@ -237,23 +237,74 @@ app.get('/api/payments/monerails/operators', asyncHandler(async (req, res) => {
 app.post('/api/payments/monerails/:voteId/authorize', asyncHandler(async (req, res) => {
   const voteId = String(req.params.voteId || '');
   const otp = String(req.body?.otp || '').trim();
+  console.info('[MONERAILS OTP] Requête reçue', { voteId, hasOtp: Boolean(otp), otpLength: otp.length });
+
   if (!/^\d+$/.test(voteId) || !/^\d{4,8}$/.test(otp)) {
-    return res.status(400).json({ error: 'Identifiant ou code de validation invalide.' });
+    console.warn('[MONERAILS OTP] Paramètres invalides', { voteId, otpLength: otp.length });
+    return res.status(400).json({ error: 'Identifiant ou code de validation invalide (4 à 8 chiffres).' });
   }
   const apiKey = process.env.MONERAILS_API_KEY;
-  if (!apiKey) return res.status(503).json({ error: 'Monerails n’est pas configuré.' });
-  const found = await pool.query(`SELECT id, provider_reference, status FROM vote_transactions WHERE id=$1 AND payment_provider='MONERAILS'`, [voteId]);
-  if (!found.rows.length || !found.rows[0].provider_reference) return res.status(404).json({ error: 'Demande de paiement introuvable.' });
-  if (found.rows[0].status !== 'pending') return res.status(409).json({ error: 'Cette demande n’est plus en attente.' });
+  if (!apiKey) {
+    console.error('[MONERAILS OTP] MONERAILS_API_KEY manquante');
+    return res.status(503).json({ error: 'Monerails n’est pas configuré sur le serveur.' });
+  }
+  const found = await pool.query(
+    `SELECT id, provider_reference, status FROM vote_transactions WHERE id=$1 AND payment_provider='MONERAILS'`,
+    [voteId]
+  );
+  if (!found.rows.length || !found.rows[0].provider_reference) {
+    console.warn('[MONERAILS OTP] Paiement introuvable', { voteId });
+    return res.status(404).json({ error: 'Demande de paiement introuvable. Recommencez le vote.' });
+  }
+  if (found.rows[0].status !== 'pending') {
+    console.warn('[MONERAILS OTP] Paiement non pending', { voteId, status: found.rows[0].status });
+    return res.status(409).json({ error: 'Cette demande n’est plus en attente. Recommencez le vote si nécessaire.' });
+  }
+
   const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
-  const response = await fetch(`${baseUrl}/collections/${encodeURIComponent(found.rows[0].provider_reference)}/authorize`, {
-    method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ otp }), signal: AbortSignal.timeout(15000)
+  const authorizeUrl = `${baseUrl}/collections/${encodeURIComponent(found.rows[0].provider_reference)}/authorize`;
+  let response;
+  let responseText = '';
+  try {
+    response = await fetch(authorizeUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ otp }),
+      signal: AbortSignal.timeout(30000)
+    });
+    responseText = await response.text();
+  } catch (error) {
+    console.error('[MONERAILS OTP] Échec réseau vers Monerails', { voteId, error: error.message });
+    return res.status(502).json({ error: 'Le serveur Votify n’a pas réussi à joindre Monerails. Réessayez.' });
+  }
+
+  let payload = {};
+  try { payload = responseText ? JSON.parse(responseText) : {}; }
+  catch (_) { payload = { response_text: responseText.slice(0, 500) }; }
+
+  console.info('[MONERAILS OTP] Réponse Monerails', {
+    voteId,
+    httpStatus: response.status,
+    response: redactMonerailsResponse(payload)
   });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) return res.status(response.status === 402 ? 400 : 502).json({ error: payload?.error?.message || payload?.message || 'Monerails n’a pas accepté le code. Vérifiez-le et réessayez.' });
+
+  if (!response.ok) {
+    const providerError = payload?.error || {};
+    const providerMessage = providerError.message || payload?.message ||
+      (response.status === 402 ? 'Code OTP incorrect ou expiré.' : 'Monerails a refusé la validation.');
+    const providerCode = providerError.code || payload?.code || '';
+    const statusCode = response.status === 402 || response.status === 400 ? 400 :
+      response.status === 409 ? 409 : 502;
+    return res.status(statusCode).json({
+      error: providerCode ? `${providerCode} : ${providerMessage}` : providerMessage
+    });
+  }
+
   const collection = payload.data || payload;
-  res.json({ message: 'Code transmis. Le paiement est en cours de vérification.', status: collection.status || 'processing' });
+  return res.json({
+    message: 'Code transmis à Monerails. Le paiement est en cours de vérification.',
+    status: collection.status || 'processing'
+  });
 }));
 
 app.get('/api/payments/gnf-quote', asyncHandler(async (req, res) => {
