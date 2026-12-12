@@ -874,26 +874,52 @@ async function submitVote(candidateId, price, currency){
 }
 
 
-async function authorizeMonerailsVote(voteId,candidateId){
+// Fonction exposée explicitement sur window pour les boutons créés dynamiquement.
+window.authorizeMonerailsVote = async function(voteId,candidateId){
+ const otpBox=document.getElementById("monerails-otp-"+voteId);
  const input=document.getElementById("monerails-otp-code-"+voteId);
  const status=document.getElementById("monerails-otp-status-"+voteId);
- const otp=String(input?.value||"").trim();
- if(!/^\d{4,8}$/.test(otp)){message("Veuillez saisir le code OTP obtenu sur votre téléphone Orange Money.",true);input?.focus();return;}
- const button=input?.parentElement?.querySelector("button");
+ const button=otpBox?.querySelector("button");
+ const showStatus=(text,isError=false)=>{
+  if(status){
+   status.textContent=text;
+   status.style.display="block";
+   status.style.marginTop="12px";
+   status.style.padding="10px";
+   status.style.borderRadius="8px";
+   status.style.background=isError?"#fff0f1":"#eefaf4";
+   status.style.color=isError?"#a32136":"#176b45";
+   status.setAttribute("role","status");
+   status.setAttribute("aria-live","polite");
+  }
+ };
+ if(!input){
+  const msg="Champ OTP introuvable. Fermez cette demande et recommencez le vote.";
+  showStatus(msg,true); message(msg,true); return;
+ }
+ const otp=String(input.value||"").trim();
+ if(!/^\d{4,8}$/.test(otp)){
+  const msg="Veuillez saisir le code OTP de 4 à 8 chiffres reçu sur votre téléphone.";
+  showStatus(msg,true); message(msg,true); input.focus(); return;
+ }
  if(button){button.disabled=true;button.textContent="Validation en cours...";}
+ showStatus("Envoi du code à Monerails… Ne quittez pas cette page.");
  try{
   const result=await api("/api/payments/monerails/"+encodeURIComponent(voteId)+"/authorize",{
    method:"POST",skipAuth:true,body:JSON.stringify({otp})
   });
-  if(status)status.textContent=result.message||"Code transmis. En attente de confirmation du paiement.";
-  if(input)input.disabled=true;
+  const msg=result.message||"Code transmis. Paiement en cours de vérification.";
+  showStatus(msg+" Statut : "+String(result.status||"processing"));
+  input.disabled=true;
   if(button){button.textContent="Code transmis";}
   message("Code OTP transmis à Monerails. Les votes seront ajoutés après confirmation du paiement.");
  }catch(err){
-  if(status)status.textContent=err.message||"Code refusé. Vérifiez le code et réessayez.";
+  const msg=err?.message||"La validation a échoué. Réessayez ou contactez le support.";
+  showStatus(msg,true);
+  message(msg,true);
   if(button){button.disabled=false;button.textContent="Réessayer la validation";}
  }
-}
+};
 
 async function loadResults(){
  const box=document.getElementById("resultsList");
