@@ -292,11 +292,15 @@ app.post('/api/payments/monerails/:voteId/authorize', asyncHandler(async (req, r
     const providerError = payload?.error || {};
     const providerMessage = providerError.message || payload?.message ||
       (response.status === 402 ? 'Code OTP incorrect ou expiré.' : 'Monerails a refusé la validation.');
-    const providerCode = providerError.code || payload?.code || '';
+    const providerCode = String(providerError.code || payload?.code || '').toLowerCase();
+    const invalidOtp = ['otp_invalid', 'invalid_otp', 'otp_expired', 'invalid_code'].includes(providerCode);
     const statusCode = response.status === 402 || response.status === 400 ? 400 :
       response.status === 409 ? 409 : 502;
     return res.status(statusCode).json({
-      error: providerCode ? `${providerCode} : ${providerMessage}` : providerMessage
+      error: invalidOtp
+        ? (providerCode.includes('expired') ? 'Code OTP expiré. Composez à nouveau la syntaxe USSD pour obtenir un nouveau code.' : 'Code OTP incorrect. Vérifiez le code reçu puis réessayez.')
+        : (providerCode ? `${providerCode} : ${providerMessage}` : providerMessage),
+      code: providerCode || undefined
     });
   }
 
@@ -314,9 +318,11 @@ app.post('/api/payments/monerails/:voteId/authorize', asyncHandler(async (req, r
   }
 
   return res.json({
-    message: 'Votre demande de validation a été transmise. Nous attendons la confirmation de votre opérateur.',
+    message: collectionStatus === 'succeeded'
+      ? 'Paiement confirmé par Monerails.'
+      : 'Code reçu. Votre paiement est en cours de validation. Veuillez patienter.',
     status: collectionStatus,
-    payment_confirmed: false
+    payment_confirmed: collectionStatus === 'succeeded'
   });
 }));
 
