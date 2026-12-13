@@ -674,8 +674,14 @@ async function openCompetition(id){
   categories.forEach(cat=>(cat.candidates||[]).forEach(candidate=>{publicRankingCandidateLookup[String(candidate.id)]=candidate;}));
   publicRankingCompetitionContext={id:c.id||id,price:Number(c.vote_price||0),currency:c.currency||"XOF",status:c.status||""};
   const canShareCandidateLinks=!!currentUser && (currentUser.role==="admin" || (currentUser.role==="organizer" && String(c.organizer_id)===String(currentUser.id)));
-  let html=`
-   <div class="card">
+  // 1) Les résultats et classements publics apparaissent en premier.
+  let html=``;
+  categories.forEach(cat=>{
+   html+=`<div class="card"><div class="sectionhead"><h3>Classement — ${esc(cat.name)}</h3><span class="badge">Actualisation automatique</span></div><div id="category-ranking-${esc(cat.id)}">Chargement du classement...</div></div>`;
+  });
+
+  // 2) La présentation de la compétition vient après les résultats.
+  html+=`<div class="card">
     ${c.cover_image ? `<img src="${esc(c.cover_image)}" alt="Affiche de ${esc(c.title)}" style="width:100%;max-height:420px;aspect-ratio:16/9;object-fit:cover;border-radius:14px;margin-bottom:15px">` : ""}
     <span class="badge">${esc(c.status||"Compétition")}</span>
     <h1>${esc(c.title)}</h1>
@@ -685,6 +691,8 @@ async function openCompetition(id){
     <p>Fin : ${fmtDate(c.end_at)}</p>
     <p>Prix du vote : ${money(c.vote_price,c.currency)}</p>
    </div>`;
+
+  // 3) Les affiches, photos et fiches des nominés restent en dessous.
   categories.forEach(cat=>{
    const candidates=cat.candidates||[];
    html+=`<div class="sectionhead"><h2>${esc(cat.name)}</h2></div><div class="grid">`;
@@ -705,7 +713,6 @@ async function openCompetition(id){
    });
    html+="</div>";
    if(!candidates.length)html+="<p>Aucun candidat dans cette catégorie.</p>";
-   html+=`<div class="card"><div class="sectionhead"><h3>Classement — ${esc(cat.name)}</h3><span class="badge">Actualisation automatique</span></div><div id="category-ranking-${esc(cat.id)}">Chargement du classement...</div></div>`;
   });
   box.innerHTML=html;
   await refreshCompetitionRankings(id);
