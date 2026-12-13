@@ -840,24 +840,42 @@ async function submitVote(candidateId, price, currency){
    body:JSON.stringify({candidateId,quantity,name,email,paymentCountry,phone,operator})
   });
   if(result.provider==="MONERAILS"){
-   if(result.payment_url){window.location.href=result.payment_url;return;}
+   const action=result.next_action||{};
+   const actionType=String(action.type||"").toLowerCase();
+   const paymentUrl=result.payment_url||action.url||"";
+   if(paymentUrl || actionType==="redirect"){
+    if(paymentUrl){window.location.href=paymentUrl;return;}
+    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paiement.");
+   }
    const voteId=result.vote?.id;
-   const isOrange=operator.toUpperCase()==="ORANGE";
    const panel=document.getElementById("vote-panel-"+candidateId);
-   if(isOrange && voteId && panel){
-    let otpBox=document.getElementById("monerails-otp-"+voteId);
-    if(!otpBox){
-     otpBox=document.createElement("div");
-     otpBox.id="monerails-otp-"+voteId;
-     otpBox.className="notice";
-     const ussdCode="*144*4*2*1#";
-     const ussdHtml=`<div class="notice"><strong>Étape 1 — Obtenir votre code OTP</strong><p>Composez le code USSD suivant sur votre téléphone Orange Money, puis suivez les instructions pour obtenir votre code OTP.</p><p style="font-size:22px;font-weight:800;letter-spacing:.04em;text-align:center">${ussdCode}</p></div>`;
-     otpBox.innerHTML=`<strong>Validation de votre paiement Orange Money</strong>${ussdHtml}<p><strong>Étape 2 — Saisir votre code OTP</strong></p><p>Saisissez ici le code OTP obtenu sur votre téléphone.</p><label for="monerails-otp-code-${voteId}">Code OTP Orange Money</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez votre code OTP"><button class="btn" type="button" onclick="authorizeMonerailsVote(${JSON.stringify(String(voteId))},${JSON.stringify(String(candidateId))})">Confirmer le paiement</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
-     panel.appendChild(otpBox);
+   const paymentStatus=String(result.status||"pending").toLowerCase();
+   const requiresOtp=paymentStatus==="requires_otp"||actionType==="otp";
+   const ussdCode=String(action.ussd_code||result.ussd_code||selectedUssdCode||"").trim();
+   const actionMessage=String(action.message||"").trim();
+   if(voteId && panel){
+    let actionBox=document.getElementById("monerails-otp-"+voteId);
+    if(!actionBox){
+     actionBox=document.createElement("div");
+     actionBox.id="monerails-otp-"+voteId;
+     actionBox.className="notice";
+     const safeMessage=actionMessage?esc(actionMessage):"";
+     const ussdHtml=ussdCode
+      ? `<div class="notice"><strong>${requiresOtp?"Code USSD pour obtenir votre code de paiement":"Code USSD de secours"}</strong><p>Composez ce code sur votre téléphone, puis suivez les instructions de votre opérateur.</p><p style="font-size:22px;font-weight:800;letter-spacing:.04em;text-align:center">${esc(ussdCode)}</p></div>`
+      : "";
+     if(requiresOtp){
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${safeMessage?`<p>${safeMessage}</p>`:""}${ussdHtml}<p><strong>Saisir votre code de paiement</strong></p><p>Entrez le code à usage unique obtenu par SMS ou avec le code USSD ci-dessus.</p><label for="monerails-otp-code-${voteId}">Code de validation (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez votre code"><button class="btn" type="button" onclick="authorizeMonerailsVote(${JSON.stringify(String(voteId))},${JSON.stringify(String(candidateId))})">Confirmer le paiement</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
+     }else{
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
+     }
+     panel.appendChild(actionBox);
     }
-    message("Demande créée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. Le paiement Orange Money attend votre code OTP.");
+    const amountText=Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF";
+    message(requiresOtp
+     ? "Demande créée : "+amountText+". Obtenez votre code de validation puis saisissez-le ci-dessous."
+     : "Demande créée : "+amountText+". Suivez les instructions Monerails et validez sur votre téléphone.");
    }else{
-    message("Demande envoyée : "+Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF. Validez la demande MTN sur votre téléphone. Les votes seront ajoutés après confirmation du paiement.");
+    message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
    }
    if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
