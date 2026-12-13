@@ -851,7 +851,6 @@ async function submitVote(candidateId, price, currency){
    const panel=document.getElementById("vote-panel-"+candidateId);
    const paymentStatus=String(result.status||"pending").toLowerCase();
    const ussdCode=String(action.ussd_code||result.ussd_code||selectedUssdCode||"").trim();
-   // Une syntaxe USSD signifie que le client doit pouvoir obtenir puis saisir son OTP.
    const requiresOtp=paymentStatus==="requires_otp"||actionType==="otp"||Boolean(ussdCode);
    const actionMessage=String(action.message||"").trim();
    if(voteId && panel){
@@ -860,12 +859,11 @@ async function submitVote(candidateId, price, currency){
      actionBox=document.createElement("div");
      actionBox.id="monerails-otp-"+voteId;
      actionBox.className="notice";
-     const safeMessage=actionMessage?esc(actionMessage):"";
      const ussdHtml=ussdCode
-      ? `<div class="notice" style="background:#fff8e8;color:#6b4700;border:1px solid #f0d28b"><strong>Syntaxe USSD à composer pour recevoir votre code OTP</strong><p>Ouvrez l'application téléphone, composez exactement cette syntaxe, puis suivez les instructions de votre opérateur. Revenez ensuite ici pour saisir le code reçu.</p><p style="font-size:24px;font-weight:900;letter-spacing:.05em;text-align:center;color:#17152f">${esc(ussdCode)}</p><p><strong>Important :</strong> cette syntaxe sert à obtenir le code OTP ; elle n'est pas le code OTP lui-même.</p></div>`
+      ? `<div class="notice"><strong>1. Composez cette syntaxe sur votre téléphone :</strong><p style="font-size:24px;font-weight:800;letter-spacing:.04em;text-align:center;margin:12px 0">${esc(ussdCode)}</p><p>Suivez les instructions affichées par Orange Money pour obtenir votre code OTP. Revenez ensuite ici et saisissez ce code.</p></div>`
       : "";
      if(requiresOtp){
-      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${safeMessage?`<p>${safeMessage}</p>`:""}${ussdHtml}<p><strong>Étape suivante : saisissez le code OTP reçu</strong></p><p>Après avoir composé la syntaxe USSD (ou reçu le SMS), saisissez ici le code à usage unique fourni par votre opérateur.</p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code reçu"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small" aria-live="polite"></p>`;
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez le code OTP obtenu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code reçu"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
      }else{
       actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
      }
@@ -937,16 +935,12 @@ window.authorizeMonerailsVote = async function(voteId,candidateId){
   const result=await api("/api/payments/monerails/"+encodeURIComponent(voteId)+"/authorize",{
    method:"POST",skipAuth:true,body:JSON.stringify({otp})
   });
-  const providerStatus=String(result.status||"processing").toLowerCase();
-  const msg=providerStatus==="succeeded"
-   ?"Paiement confirmé par Monerails."
-   :"Code reçu par Monerails. Votre paiement est en cours de validation. Veuillez patienter.";
-  showStatus(msg+" Statut : "+providerStatus);
+  const msg=result.message||"Code transmis. Paiement en cours de vérification.";
+  const acceptedStatus=String(result.status||"processing").toLowerCase();
+  showStatus("Code accepté par Monerails. Paiement en cours de validation auprès de l’opérateur. Les votes seront ajoutés uniquement après confirmation définitive.");
   input.disabled=true;
-  if(button){button.textContent="Code transmis";}
-  message(providerStatus==="succeeded"
-   ?"Paiement confirmé. Les votes seront actualisés."
-   :"Code OTP transmis. Les votes seront ajoutés uniquement après confirmation définitive du paiement.");
+  if(button){button.textContent="Code accepté";}
+  message("Code accepté par Monerails. Paiement en cours de validation.");
  }catch(err){
   const msg=err?.message||"La validation a échoué. Réessayez ou contactez le support.";
   showStatus(msg,true);
