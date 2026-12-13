@@ -219,16 +219,6 @@ header .headerbtn{color:#17345f}
 .organizer-category-content{min-width:0}
 .badge.paused{background:#fff0d8;color:#8a4b00}
 @media(max-width:650px){.organizer-event-row,.organizer-category-row{grid-template-columns:1fr}.organizer-event-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.organizer-event-options .btn{font-size:12px;padding:10px 8px}.organizer-category-tools{display:grid;grid-template-columns:1fr 1fr}}
-
-/* Navigation publique événement > catégories > classement */
-.public-category-card{display:flex;flex-direction:column;align-items:flex-start;gap:9px}
-.public-category-card h3{margin:0;color:#102b5e;font:800 19px "Sora",sans-serif}
-.public-category-card .btn{margin-top:3px}
-.public-category-card.category-open{grid-column:1/-1}
-.public-category-card #category-ranking-\\*{width:100%}
-.public-category-card [id^="category-ranking-"]{width:100%;margin-top:8px}
-.public-category-card [id^="category-ranking-"].hidden{display:none!important}
-
 </style>
 </head>
 <body>
@@ -691,63 +681,64 @@ async function openCompetition(id){
   const c=r.competition||r;
   const categories=r.categories||c.categories||[];
   publicRankingCandidateLookup={};
-  publicPausedCategoryIds=new Set(categories.filter(cat=>cat.status==="paused").map(cat=>String(cat.id)));
+  publicPausedCategoryIds=new Set(categories.filter(cat=>cat.status==='paused').map(cat=>String(cat.id)));
   categories.forEach(cat=>(cat.candidates||[]).forEach(candidate=>{publicRankingCandidateLookup[String(candidate.id)]=candidate;}));
   publicRankingCompetitionContext={id:c.id||id,price:Number(c.vote_price||0),currency:c.currency||"XOF",status:c.status||""};
-
-  // Vue publique : l'événement affiche d'abord ses catégories, sans description
-  // ni grandes fiches nominés. Le classement s'ouvre après le clic sur une catégorie.
-  let html=`<div class="card">
-    <div class="sectionhead"><h1>${esc(c.title||"Événement")}</h1><span class="badge">${esc(c.status||"Compétition")}</span></div>
-    <p class="muted">Choisissez une catégorie pour consulter son classement et les nominés.</p>
-    <p class="small muted">${esc(c.country||"")} ${c.vote_price?`· ${money(c.vote_price,c.currency)}`:""}</p>
-   </div>
-   <div class="sectionhead"><h2>Catégories de l’événement</h2></div>
-   <div class="grid" id="publicCategoryList">`;
+  const canShareCandidateLinks=!!currentUser && (currentUser.role==="admin" || (currentUser.role==="organizer" && String(c.organizer_id)===String(currentUser.id)));
+  // 1) Les résultats et classements publics apparaissent en premier.
+  let html=``;
   categories.forEach(cat=>{
-   const paused=cat.status==="paused";
-   html+=`<article class="card public-category-card">
-    <h3>${esc(cat.name)}</h3>
-    <p class="muted small">${(cat.candidates||[]).length} nominé(s)</p>
-    ${paused?'<span class="badge paused">Catégorie en pause — votes suspendus</span>':""}
-    <button class="btn" type="button" onclick="showPublicCategory('${esc(c.id||id)}','${esc(cat.id)}')">Voir le classement</button>
-    <div id="category-ranking-${esc(cat.id)}" class="hidden"></div>
-   </article>`;
+   html+=`<div class="card"><div class="sectionhead"><h3>Classement — ${esc(cat.name)}</h3><span class="badge">Actualisation automatique</span></div><div id="category-ranking-${esc(cat.id)}">Chargement du classement...</div></div>`;
   });
-  html+="</div>";
-  if(!categories.length)html+='<div class="notice">Aucune catégorie disponible pour cet événement.</div>';
-  box.innerHTML=html;
 
-  // Actualisation automatique conservée, sans afficher les classements avant sélection.
+  // 2) La présentation de la compétition vient après les résultats.
+  html+=`<div class="card">
+    ${c.cover_image ? `<img src="${esc(c.cover_image)}" alt="Affiche de ${esc(c.title)}" style="width:100%;max-height:420px;aspect-ratio:16/9;object-fit:cover;border-radius:14px;margin-bottom:15px">` : ""}
+    <span class="badge">${esc(c.status||"Compétition")}</span>
+    <h1>${esc(c.title)}</h1>
+    <p>${esc(c.description||"")}</p>
+    <p>Pays : ${esc(c.country||"")}</p>
+    <p>Début : ${fmtDate(c.start_at)}</p>
+    <p>Fin : ${fmtDate(c.end_at)}</p>
+    <p>Prix du vote : ${money(c.vote_price,c.currency)}</p>
+   </div>`;
+
+  // 3) Les affiches, photos et fiches des nominés restent en dessous.
+  categories.forEach(cat=>{
+   const candidates=cat.candidates||[];
+   html+=`<div class="sectionhead"><h2>${esc(cat.name)}</h2></div><div class="grid">`;
+   candidates.forEach(k=>{
+    html+=`
+     <article class="card" id="candidate-${esc(k.id)}">
+      ${k.photo_url?`<img src="${esc(k.photo_url)}" alt="" style="width:100%;height:170px;object-fit:cover;border-radius:10px">`:""}
+      <h3>${esc(k.name)}</h3>
+      <p>${esc(k.biography||"")}</p>
+      <div class="actions">
+       ${cat.status === "paused"
+  ? '<span class="badge paused">Catégorie en pause</span>'
+  : (c.status === "closed"
+    ? '<span class="badge">Votes clôturés</span>'
+    : `<button class="btn" onclick="showVotePanel('${esc(k.id)}',${Number(c.vote_price||0)},'${esc(c.currency||"XOF")}','${esc(k.name)}')">Voter</button>`)}
+       ${canShareCandidateLinks ? `<button class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(k.id)}','${esc(k.name)}')">Copier le lien du candidat</button>` : ""}
+      </div>
+      <div id="vote-panel-${esc(k.id)}"></div>
+     </article>`;
+   });
+   html+="</div>";
+   if(!candidates.length)html+="<p>Aucun candidat dans cette catégorie.</p>";
+  });
+  box.innerHTML=html;
   await refreshCompetitionRankings(id);
   rankingRefreshTimer=setInterval(()=>{
    if(!document.getElementById("detail")?.classList.contains("hidden")) refreshCompetitionRankings(id);
    else {clearInterval(rankingRefreshTimer);rankingRefreshTimer=null;}
   },15000);
-
-  const params=new URLSearchParams(window.location.search);
-  const sharedCandidate=params.get("candidate");
+  const sharedCandidate=new URLSearchParams(window.location.search).get("candidate");
   if(sharedCandidate){
-   const candidate=publicRankingCandidateLookup[String(sharedCandidate)];
-   const category=candidate&&categories.find(cat=>(cat.candidates||[]).some(k=>String(k.id)===String(sharedCandidate)));
-   if(category){
-    showPublicCategory(c.id||id,category.id);
-    setTimeout(()=>{
-     const target=document.getElementById("candidate-"+sharedCandidate);
-     if(target){target.scrollIntoView({behavior:"smooth",block:"center"});target.style.outline="3px solid #0866d8";target.style.outlineOffset="3px";}
-    },250);
-   }
+   const target=document.getElementById("candidate-"+sharedCandidate);
+   if(target){target.scrollIntoView({behavior:"smooth",block:"center"});target.style.outline="3px solid #6554e8";target.style.outlineOffset="3px";}
   }
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
-}
-
-function showPublicCategory(competitionId,categoryId){
- const target=document.getElementById("category-ranking-"+categoryId);
- if(!target)return;
- target.classList.remove("hidden");
- target.closest(".public-category-card")?.classList.add("category-open");
- refreshCompetitionRankings(competitionId);
- target.scrollIntoView({behavior:"smooth",block:"start"});
 }
 
 let publicRankingCandidateLookup={};
@@ -786,7 +777,7 @@ function renderPublicRanking(items, categoryName, context={}){
    : (context.status==="closed"?`<span class="badge">Votes clôturés</span>`:""));
   const copyButton=(candidateId&&context.competitionId&&currentUser&&["admin","organizer"].includes(currentUser.role))
    ? `<button class="btn secondary" type="button" onclick="copyCandidateLink('${esc(context.competitionId)}','${esc(candidateId)}','${esc(name)}')">Copier le lien</button>`: "";
-  return `<article id="candidate-${esc(candidateId||"")}" class="public-nominee-row rank-${i+1}">
+  return `<article class="public-nominee-row rank-${i+1}">
    <div class="public-nominee-rank">${i+1}</div>
    ${photo?`<img class="public-nominee-photo" src="${esc(photo)}" alt="Photo de ${esc(name)}">`:`<div class="public-nominee-photo" aria-hidden="true"></div>`}
    <div class="public-nominee-main"><div class="public-nominee-name">${esc(name)}</div>
@@ -794,6 +785,7 @@ function renderPublicRanking(items, categoryName, context={}){
     <div class="public-nominee-actions">${voteButton}${copyButton}</div>
    </div>
    <div class="public-nominee-votes">${voteFor(x)} vote(s)</div>
+   <div id="vote-panel-${esc(candidateId)}" class="public-vote-panel-slot" style="grid-column:1/-1;width:100%"></div>
   </article>`;
  }).join("");
  return `<section class="public-ranking">
@@ -983,10 +975,6 @@ async function submitVote(candidateId, price, currency){
    const action=result.next_action||{};
    const actionType=String(action.type||"").toLowerCase();
    const paymentUrl=result.payment_url||action.url||"";
-   if(paymentUrl || actionType==="redirect"){
-    if(paymentUrl){window.location.href=paymentUrl;return;}
-    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paiement.");
-   }
    const voteId=result.vote?.id;
    const panel=document.getElementById("vote-panel-"+candidateId);
    const paymentStatus=String(result.status||"pending").toLowerCase();
@@ -999,6 +987,12 @@ async function submitVote(candidateId, price, currency){
    const ussdCode=String(action.ussd_code||result.ussd_code||selectedUssdCode||documentedOrangeGuineaUssd||"").trim();
    const requiresOtp=paymentStatus==="requires_otp"||actionType==="otp"||Boolean(ussdCode);
    const actionMessage=String(action.message||"").trim();
+   // Priorité au parcours USSD/OTP lorsqu'un code est disponible, même si Monerails
+   // renvoie également une URL de redirection.
+   if((paymentUrl || actionType==="redirect") && !ussdCode){
+    if(paymentUrl){window.location.href=paymentUrl;return;}
+    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paiement.");
+   }
    if(voteId && panel){
     let actionBox=document.getElementById("monerails-otp-"+voteId);
     if(!actionBox){
@@ -1011,7 +1005,7 @@ async function submitVote(candidateId, price, currency){
      if(requiresOtp){
       actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez ici le code de paiement obtenu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code obtenu après la syntaxe USSD"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
      }else{
-      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${esc(actionMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money.")}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
      }
      panel.appendChild(actionBox);
      const confirmButton=actionBox.querySelector(".monerails-confirm-button");
