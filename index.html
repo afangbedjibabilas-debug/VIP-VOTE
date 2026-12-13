@@ -212,6 +212,85 @@ main{max-width:1500px}
 #organizer,#admin,#account,#login,#register{color:var(--ink)}
 #organizer .card,#admin .card,#account .card,#login .card,#register .card{background:#fff;color:var(--ink);border-color:var(--line)}
 
+
+
+/* VOTIFY — contraste renforcé pour la liste publique des nominés uniquement */
+#detail .public-nominees-panel{
+  background:linear-gradient(145deg,#0758b8 0%,#063d91 48%,#041f59 100%);
+  border:2px solid #19dcff;
+  box-shadow:0 12px 34px rgba(0,8,35,.48), inset 0 1px 0 rgba(255,255,255,.16);
+}
+#detail .public-nominees-panel .public-panel-title,
+#detail .public-nominees-panel .public-panel-title .public-title-icon{
+  color:#ffffff;
+  text-shadow:0 1px 3px rgba(0,0,0,.28);
+}
+#detail .public-nominee-row{
+  background:linear-gradient(110deg,#176bc8 0%,#0d4a9e 52%,#082d70 100%);
+  border:1.5px solid rgba(95,226,255,.88);
+  box-shadow:0 5px 16px rgba(0,10,45,.28),inset 0 1px 0 rgba(255,255,255,.12);
+}
+#detail .public-nominee-rank{
+  background:linear-gradient(145deg,#20dfff,#0877e9);
+  color:#031b45;
+  box-shadow:0 0 12px rgba(0,220,255,.36);
+}
+#detail .public-nominee-photo{
+  border:3px solid #b9f6ff;
+  box-shadow:0 0 0 2px rgba(0,215,255,.25),0 0 14px rgba(0,210,255,.35);
+}
+#detail .public-nominee-name{
+  color:#ffffff;
+  font-size:clamp(15px,1.5vw,19px);
+  font-weight:900;
+  text-shadow:0 1px 3px rgba(0,0,0,.3);
+}
+#detail .public-nominee-track{
+  height:11px;
+  background:#09265d;
+  border:1px solid rgba(176,235,255,.35);
+}
+#detail .public-nominee-fill{
+  background:linear-gradient(90deg,#00f0e5 0%,#27c8ff 55%,#4a8dff 100%);
+  box-shadow:0 0 10px rgba(0,231,255,.55);
+}
+#detail .public-nominee-count{
+  display:inline-block;
+  padding:8px 11px;
+  border-radius:14px;
+  color:#ffffff;
+  background:#05265f;
+  border:1.5px solid #28dfff;
+  font-size:clamp(12px,1.2vw,15px);
+  font-weight:900;
+  text-shadow:0 1px 2px rgba(0,0,0,.35);
+  box-shadow:0 0 10px rgba(0,205,255,.18);
+}
+#detail .public-candidate-vote{
+  background:linear-gradient(110deg,#00e5ee,#168dff)!important;
+  color:#031b43!important;
+  border:1px solid #8af7ff!important;
+  font-weight:900!important;
+  box-shadow:0 4px 14px rgba(0,210,255,.3)!important;
+}
+#detail .public-candidate-actions .btn.secondary{
+  background:#08295f!important;
+  color:#ffffff!important;
+  border:1.5px solid #a5eaff!important;
+  box-shadow:none!important;
+}
+#detail .public-nominees-panel .badge{
+  background:#fff2b8;
+  color:#4b3100;
+  border:1px solid #ffd34f;
+  font-weight:900;
+}
+@media(max-width:760px){
+  #detail .public-nominee-row{background:linear-gradient(115deg,#176bc8,#082d70);border-color:#51dfff}
+  #detail .public-nominee-count{font-size:12px;padding:7px 8px}
+  #detail .public-nominee-track{height:10px}
+}
+
 </style>
 </head>
 <body>
