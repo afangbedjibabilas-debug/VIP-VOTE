@@ -935,12 +935,38 @@ window.authorizeMonerailsVote = async function(voteId,candidateId){
   const result=await api("/api/payments/monerails/"+encodeURIComponent(voteId)+"/authorize",{
    method:"POST",skipAuth:true,body:JSON.stringify({otp})
   });
-  const msg=result.message||"Code transmis. Paiement en cours de vérification.";
   const acceptedStatus=String(result.status||"processing").toLowerCase();
-  showStatus("Code accepté par Monerails. Paiement en cours de validation auprès de l’opérateur. Les votes seront ajoutés uniquement après confirmation définitive.");
+  showStatus("Code transmis à Monerails. Vérification auprès de votre opérateur en cours… Aucun vote n’est encore ajouté.");
   input.disabled=true;
-  if(button){button.textContent="Code accepté";}
-  message("Code accepté par Monerails. Paiement en cours de validation.");
+  if(button){button.textContent="Vérification en cours…";}
+  message("Code transmis. Vérification du paiement en cours auprès de l’opérateur.");
+
+  // Monerails retourne souvent HTTP 200 / processing après authorize :
+  // ce n'est pas une preuve de paiement réussi. On interroge le statut réel.
+  let finalResult=null;
+  for(let attempt=0;attempt<30;attempt++){
+   await new Promise(resolve=>setTimeout(resolve,4000));
+   try{
+    const current=await api("/api/payments/monerails/"+encodeURIComponent(voteId)+"/status",{method:"GET",skipAuth:true});
+    const currentStatus=String(current.status||"processing").toLowerCase();
+    if(currentStatus==="succeeded" || currentStatus==="failed" || currentStatus==="expired"){
+     finalResult=current; break;
+    }
+    showStatus(current.message||"Votre paiement est toujours en cours de vérification par l’opérateur.");
+   }catch(statusError){
+    showStatus("Le paiement est toujours en cours de vérification. Nous attendons la réponse de l’opérateur.");
+   }
+  }
+  if(finalResult){
+   const success=finalResult.status==="succeeded" && finalResult.payment_confirmed===true;
+   showStatus(finalResult.message|| (success?"Paiement confirmé. Vos votes sont enregistrés.":"Paiement échoué. Aucun vote n’a été ajouté."),!success);
+   if(button){button.textContent=success?"Paiement confirmé":"Paiement échoué";button.disabled=true;}
+   input.disabled=true;
+   message(finalResult.message|| (success?"Paiement confirmé.":"Paiement échoué."),!success);
+  }else{
+   showStatus("L’opérateur n’a pas encore donné de résultat définitif. Votre paiement reste en vérification. Ne payez pas une deuxième fois. Actualisez cette page dans quelques instants pour vérifier le statut.");
+   if(button){button.textContent="Vérification en cours";}
+  }
  }catch(err){
   const msg=err?.message||"La validation a échoué. Réessayez ou contactez le support.";
   showStatus(msg,true);
