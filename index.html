@@ -864,11 +864,21 @@ async function submitVote(candidateId, price, currency){
       ? `<div class="notice"><strong>${requiresOtp?"Code USSD pour obtenir votre code de paiement":"Code USSD de secours"}</strong><p>Composez ce code sur votre téléphone, puis suivez les instructions de votre opérateur.</p><p style="font-size:22px;font-weight:800;letter-spacing:.04em;text-align:center">${esc(ussdCode)}</p></div>`
       : "";
      if(requiresOtp){
-      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${safeMessage?`<p>${safeMessage}</p>`:""}${ussdHtml}<p><strong>Saisir votre code de paiement</strong></p><p>Entrez le code à usage unique obtenu par SMS ou avec le code USSD ci-dessus.</p><label for="monerails-otp-code-${voteId}">Code de validation (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez votre code"><button class="btn" type="button" onclick="authorizeMonerailsVote(${JSON.stringify(String(voteId))},${JSON.stringify(String(candidateId))})">Confirmer le paiement</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${safeMessage?`<p>${safeMessage}</p>`:""}${ussdHtml}<p><strong>Saisir votre code de paiement</strong></p><p>Entrez le code à usage unique obtenu par SMS ou avec le code USSD ci-dessus.</p><label for="monerails-otp-code-${voteId}">Code de validation (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez votre code"><button class="btn monerails-confirm-button" type="button">Confirmer le paiement</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
      }else{
       actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
      }
      panel.appendChild(actionBox);
+     const confirmButton=actionBox.querySelector(".monerails-confirm-button");
+     if(confirmButton){
+      confirmButton.addEventListener("click",()=>{
+       if(typeof window.authorizeMonerailsVote==="function"){
+        window.authorizeMonerailsVote(String(voteId),String(candidateId));
+       }else{
+        message("La fonction de validation du paiement n'est pas chargée. Actualisez la page.",true);
+       }
+      });
+     }
     }
     const amountText=Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF";
     message(requiresOtp
