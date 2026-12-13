@@ -289,21 +289,39 @@ app.post('/api/payments/monerails/:voteId/authorize', asyncHandler(async (req, r
   });
 
   if (!response.ok) {
+    // Ne jamais exposer les messages techniques du fournisseur au public.
+    // Seul Monerails valide le code OTP : Votify ne valide jamais le code localement.
     const providerError = payload?.error || {};
-    const providerMessage = providerError.message || payload?.message ||
-      (response.status === 402 ? 'Code OTP incorrect ou expiré.' : 'Monerails a refusé la validation.');
-    const providerCode = providerError.code || payload?.code || '';
-    const statusCode = response.status === 402 || response.status === 400 ? 400 :
-      response.status === 409 ? 409 : 502;
-    return res.status(statusCode).json({
-      error: providerCode ? `${providerCode} : ${providerMessage}` : providerMessage
-    });
+    const providerCode = String(providerError.code || payload?.code || '').toLowerCase();
+    const providerMessage = String(providerError.message || payload?.message || '').toLowerCase();
+    const isExpired = response.status === 410 || /expired|otp_expired|code_expired/.test(`${providerCode} ${providerMessage}`);
+    const isInvalidOtp = response.status === 400 || response.status === 402 ||
+      /invalid_otp|incorrect_otp|otp_invalid|wrong_otp|invalid.*otp|incorrect.*code/.test(`${providerCode} ${providerMessage}`);
+    const statusCode = isExpired || isInvalidOtp ? 400 : response.status === 409 ? 409 : 502;
+    const publicMessage = isExpired
+      ? 'Ce code de vérification a expiré. Veuillez demander un nouveau code.'
+      : isInvalidOtp
+        ? 'Code de vérification invalide. Veuillez vérifier le code reçu et réessayer.'
+        : response.status === 409
+          ? 'Cette demande de paiement a déjà été traitée. Veuillez recommencer si nécessaire.'
+          : 'La vérification n’a pas pu aboutir. Veuillez réessayer dans quelques instants.';
+    console.warn('[MONERAILS OTP] Validation refusée', { voteId, httpStatus: response.status, providerCode: providerCode || null });
+    return res.status(statusCode).json({ error: publicMessage });
   }
 
   const collection = payload.data || payload;
+  const collectionStatus = String(collection.status || 'processing').toLowerCase();
+  if (['failed', 'expired', 'cancelled', 'canceled'].includes(collectionStatus)) {
+    const expired = collectionStatus === 'expired';
+    return res.status(400).json({
+      error: expired
+        ? 'Ce code de vérification a expiré. Veuillez demander un nouveau code.'
+        : 'Code de vérification invalide. Veuillez vérifier le code reçu et réessayer.'
+    });
+  }
   return res.json({
-    message: 'Code transmis à Monerails. Le paiement est en cours de vérification.',
-    status: collection.status || 'processing'
+    message: 'Code vérifié. Votre paiement est en cours de traitement.',
+    status: collectionStatus
   });
 }));
 
