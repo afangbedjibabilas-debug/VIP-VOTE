@@ -290,18 +290,16 @@ app.post('/api/payments/monerails/:voteId/authorize', asyncHandler(async (req, r
 
   if (!response.ok) {
     const providerError = payload?.error || {};
-    const providerMessage = providerError.message || payload?.message ||
-      (response.status === 402 ? 'Code OTP incorrect ou expiré.' : 'Monerails a refusé la validation.');
     const providerCode = String(providerError.code || payload?.code || '').toLowerCase();
-    const invalidOtp = ['otp_invalid', 'invalid_otp', 'otp_expired', 'invalid_code'].includes(providerCode);
+    const providerMessage = providerCode === 'otp_invalid'
+      ? 'Code OTP invalide ou expiré. Vérifiez le code obtenu après avoir composé la syntaxe USSD, puis réessayez.'
+      : providerCode === 'otp_not_expected'
+        ? 'Ce paiement ne demande plus de code OTP. Actualisez la page et vérifiez le statut du paiement.'
+        : (providerError.message || payload?.message ||
+          (response.status === 402 || response.status === 400 ? 'Code OTP invalide ou expiré.' : 'Monerails a refusé la validation.'));
     const statusCode = response.status === 402 || response.status === 400 ? 400 :
       response.status === 409 ? 409 : 502;
-    return res.status(statusCode).json({
-      error: invalidOtp
-        ? (providerCode.includes('expired') ? 'Code OTP expiré. Composez à nouveau la syntaxe USSD pour obtenir un nouveau code.' : 'Code OTP incorrect. Vérifiez le code reçu puis réessayez.')
-        : (providerCode ? `${providerCode} : ${providerMessage}` : providerMessage),
-      code: providerCode || undefined
-    });
+    return res.status(statusCode).json({ error: providerMessage, code: providerCode || undefined });
   }
 
   const collection = payload.data || payload;
@@ -318,11 +316,9 @@ app.post('/api/payments/monerails/:voteId/authorize', asyncHandler(async (req, r
   }
 
   return res.json({
-    message: collectionStatus === 'succeeded'
-      ? 'Paiement confirmé par Monerails.'
-      : 'Code reçu. Votre paiement est en cours de validation. Veuillez patienter.',
+    message: 'Code accepté par Monerails. Paiement en cours de validation auprès de votre opérateur.',
     status: collectionStatus,
-    payment_confirmed: collectionStatus === 'succeeded'
+    payment_confirmed: false
   });
 }));
 
