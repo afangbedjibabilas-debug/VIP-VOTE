@@ -852,40 +852,38 @@ async function submitVote(candidateId, price, currency){
    const paymentStatus=String(result.status||"pending").toLowerCase();
    const countryCode=String(paymentCountry||"").trim().toUpperCase();
    const operatorCode=String(operator||"").trim().toUpperCase();
-   const operatorLabel=String(selectedOperatorOption?.textContent||"").trim().toUpperCase();
-   const isGuinea=(countryCode==="GN"||countryCode.includes("GUINEE")||countryCode.includes("GUINÉE"));
-   const isOrange=operatorCode.includes("ORANGE")||operatorLabel.includes("ORANGE");
-   // Orange Money Guinée : fallback documenté lorsque Monerails ou l'option opérateur ne renvoie pas de syntaxe.
-   // Priorité à la syntaxe précise fournie par Monerails, puis à celle de l'option sélectionnée.
-   const documentedOrangeGuineaUssd=(isGuinea&&isOrange)?"*144*4*2*1#":"";
+   // Orange Money Guinée : Monerails documente ce code USSD si l'API ne le renvoie pas.
+   // Toujours donner la priorité au code dynamique retourné par Monerails ou la liste opérateurs.
+   const documentedOrangeGuineaUssd=(countryCode==="GN"||countryCode.includes("GUINEE")||countryCode.includes("GUINÉE")) && operatorCode.includes("ORANGE")
+     ? "*144*4*2*1#" : "";
    const ussdCode=String(action.ussd_code||result.ussd_code||selectedUssdCode||documentedOrangeGuineaUssd||"").trim();
    const requiresOtp=paymentStatus==="requires_otp"||actionType==="otp"||Boolean(ussdCode);
    const actionMessage=String(action.message||"").trim();
    if(voteId && panel){
-    // Recréer le panneau pour chaque demande : ne jamais conserver un ancien panneau OTP sans syntaxe.
-    const previousActionBox=document.getElementById("monerails-otp-"+voteId);
-    if(previousActionBox)previousActionBox.remove();
-    const actionBox=document.createElement("div");
-    actionBox.id="monerails-otp-"+voteId;
-    actionBox.className="notice monerails-otp-panel";
-    const ussdHtml=ussdCode
-     ? `<div class="notice" style="background:#fff;border:1px solid #d9cffc"><strong>1. Composez cette syntaxe sur votre téléphone pour recevoir votre code de paiement :</strong><p style="font-size:26px;font-weight:800;letter-spacing:.05em;text-align:center;margin:14px 0;color:#15966a">${esc(ussdCode)}</p><p>Suivez les instructions d'Orange Money. Lorsque vous recevez le code de paiement, revenez ici pour le saisir à l'étape 2.</p></div>`
-     : `<div class="notice error">La syntaxe USSD n'a pas été fournie pour cet opérateur. Vérifiez la configuration Monerails avant de demander le code OTP.</div>`;
-    if(requiresOtp){
-     actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operatorLabel||operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez le code de paiement reçu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code reçu après avoir composé la syntaxe"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
-    }else{
-     actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operatorLabel||operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
-    }
-    panel.appendChild(actionBox);
-    const confirmButton=actionBox.querySelector(".monerails-confirm-button");
-    if(confirmButton){
-     confirmButton.addEventListener("click",()=>{
-      if(typeof window.authorizeMonerailsVote==="function"){
-       window.authorizeMonerailsVote(String(voteId),String(candidateId));
-      }else{
-       message("La fonction de validation du paiement n'est pas chargée. Actualisez la page.",true);
-      }
-     });
+    let actionBox=document.getElementById("monerails-otp-"+voteId);
+    if(!actionBox){
+     actionBox=document.createElement("div");
+     actionBox.id="monerails-otp-"+voteId;
+     actionBox.className="notice";
+     const ussdHtml=ussdCode
+      ? `<div class="notice"><strong>1. Composez le code USSD suivant sur votre téléphone pour obtenir votre code de paiement :</strong><p style="font-size:24px;font-weight:800;letter-spacing:.04em;text-align:center;margin:12px 0">${esc(ussdCode)}</p><p>Suivez les instructions affichées par votre opérateur. Le code obtenu n'est pas cette syntaxe : revenez ensuite sur Votify pour le saisir à l'étape 2.</p></div>`
+      : "";
+     if(requiresOtp){
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez ici le code de paiement obtenu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code obtenu après la syntaxe USSD"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
+     }else{
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
+     }
+     panel.appendChild(actionBox);
+     const confirmButton=actionBox.querySelector(".monerails-confirm-button");
+     if(confirmButton){
+      confirmButton.addEventListener("click",()=>{
+       if(typeof window.authorizeMonerailsVote==="function"){
+        window.authorizeMonerailsVote(String(voteId),String(candidateId));
+       }else{
+        message("La fonction de validation du paiement n'est pas chargée. Actualisez la page.",true);
+       }
+      });
+     }
     }
     const amountText=Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF";
     message(requiresOtp
@@ -1068,30 +1066,34 @@ async function loadOrganizerDashboard(){
  try{
   const data=await api("/api/organizer/dashboard");
   const rows=Array.isArray(data.competitions)?data.competitions:[];
-  const totals={votes:0,transactions:0,pendingTransactions:0,revenue:{},available:{},pending:{}};
+  const withdrawalsData=await api("/api/organizer/withdrawals");
+  const withdrawals=Array.isArray(withdrawalsData.withdrawals)?withdrawalsData.withdrawals:[];
+  const totals={votes:0,transactions:0,revenue:{},available:{},pendingWithdrawals:{},pendingWithdrawalCount:0};
   const add=(target,currency,value)=>{const key=String(currency||"XOF").toUpperCase();target[key]=(target[key]||0)+Number(value||0)};
   rows.forEach(c=>{
    const currency=String(c.currency||"XOF").toUpperCase();
    totals.votes+=Number(c.total_votes||0);
    totals.transactions+=Number(c.confirmed_transactions||0);
-   totals.pendingTransactions+=Number(c.pending_transactions||0);
    add(totals.revenue,currency,c.gross_amount);
    add(totals.available,currency,c.available_amount);
-   add(totals.pending,currency,c.pending_amount);
+  });
+  withdrawals.filter(w=>w.status==="pending").forEach(w=>{
+   add(totals.pendingWithdrawals,w.currency,w.amount);
+   totals.pendingWithdrawalCount++;
   });
   const moneyLines=obj=>Object.keys(obj).length?Object.entries(obj).map(([cur,val])=>`<div class="organizer-currency-line">${money(val,cur)}</div>`).join(""):`<div class="organizer-currency-line">0 XOF</div>`;
   cards.innerHTML=`
    <div class="organizer-kpi gross"><small>REVENUS TOTAUX</small>${moneyLines(totals.revenue)}</div>
    <div class="organizer-kpi votes"><small>VOTES CONFIRMÉS</small><strong>${totals.votes.toLocaleString("fr-FR")}</strong><div class="organizer-currency-line">${totals.transactions.toLocaleString("fr-FR")} paiement(s) confirmé(s)</div></div>
    <div class="organizer-kpi available"><small>DISPONIBLE</small>${moneyLines(totals.available)}</div>
-   <div class="organizer-kpi pending"><small>EN ATTENTE</small>${moneyLines(totals.pending)}<div class="organizer-currency-line">${totals.pendingTransactions.toLocaleString("fr-FR")} paiement(s) à confirmer</div></div>`;
+   <div class="organizer-kpi pending"><small>RETRAITS EN ATTENTE DE VALIDATION</small>${moneyLines(totals.pendingWithdrawals)}<div class="organizer-currency-line">${totals.pendingWithdrawalCount.toLocaleString("fr-FR")} demande(s) en attente</div></div>`;
   const currencySelect=document.getElementById("withdrawalCurrency");
   if(currencySelect){const currencies=[...new Set(rows.map(c=>String(c.currency||"XOF").toUpperCase()))];currencySelect.innerHTML=currencies.map(cur=>`<option value="${esc(cur)}">${esc(cur)}</option>`).join("")||'<option value="XOF">XOF</option>';}
-  await loadOrganizerWithdrawals();
-  table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Disponible</th><th>En attente</th></tr></thead><tbody>${rows.map(c=>{
+  table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Disponible</th></tr></thead><tbody>${rows.map(c=>{
    const cur=String(c.currency||"XOF").toUpperCase();
-   return `<tr><td><strong>${esc(c.title)}</strong></td><td>${esc(c.status)}</td><td>${Number(c.total_votes||0).toLocaleString("fr-FR")}</td><td>${money(c.gross_amount,cur)}</td><td><strong>${money(c.available_amount,cur)}</strong></td><td>${money(c.pending_amount,cur)}</td></tr>`;
+   return `<tr><td><strong>${esc(c.title)}</strong></td><td>${esc(c.status)}</td><td>${Number(c.total_votes||0).toLocaleString("fr-FR")}</td><td>${money(c.gross_amount,cur)}</td><td><strong>${money(c.available_amount,cur)}</strong></td></tr>`;
   }).join("")}</tbody></table>`:"<p>Aucune compétition n'est encore associée à votre compte.</p>";
+  await loadOrganizerWithdrawals();
  }catch(err){
   cards.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;
   table.innerHTML="<p>Les statistiques n'ont pas pu être chargées.</p>";
