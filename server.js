@@ -316,10 +316,85 @@ app.post('/api/payments/monerails/:voteId/authorize', asyncHandler(async (req, r
   }
 
   return res.json({
-    message: 'Code accepté par Monerails. Paiement en cours de validation auprès de votre opérateur.',
+    message: 'Code transmis à Monerails. La vérification auprès de votre opérateur est en cours.',
     status: collectionStatus,
     payment_confirmed: false
   });
+}));
+
+// Vérifie directement l'état de la collecte chez Monerails et synchronise Votify.
+// Le statut processing n'est jamais présenté comme un paiement réussi.
+app.get('/api/payments/monerails/:voteId/status', asyncHandler(async (req, res) => {
+  const voteId = String(req.params.voteId || '');
+  if (!/^\d+$/.test(voteId)) return res.status(400).json({ error: 'Identifiant de paiement invalide.' });
+
+  const found = await pool.query(
+    `SELECT id, provider_reference, status, charged_amount, charged_currency
+     FROM vote_transactions WHERE id=$1 AND payment_provider='MONERAILS'`,
+    [voteId]
+  );
+  if (!found.rows.length || !found.rows[0].provider_reference) {
+    return res.status(404).json({ error: 'Paiement Monerails introuvable.' });
+  }
+  const vote = found.rows[0];
+  if (vote.status === 'confirmed') {
+    return res.json({ status: 'succeeded', payment_confirmed: true, message: 'Paiement confirmé. Vos votes ont été enregistrés.' });
+  }
+  if (vote.status === 'failed') {
+    return res.json({ status: 'failed', payment_confirmed: false, message: 'Paiement refusé ou échoué. Aucun vote n’a été ajouté.' });
+  }
+
+  const apiKey = process.env.MONERAILS_API_KEY;
+  if (!apiKey) return res.status(503).json({ error: 'Monerails n’est pas configuré sur le serveur.' });
+  const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
+  let providerResponse;
+  try {
+    providerResponse = await fetch(`${baseUrl}/collections/${encodeURIComponent(vote.provider_reference)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch (error) {
+    console.error('[MONERAILS STATUS] Échec réseau', { voteId, error: error.message });
+    return res.status(502).json({ error: 'Impossible de vérifier le paiement auprès de Monerails pour le moment.' });
+  }
+  const raw = await providerResponse.text();
+  let data = {};
+  try { data = raw ? JSON.parse(raw) : {}; } catch (_) { data = {}; }
+  if (!providerResponse.ok) {
+    console.error('[MONERAILS STATUS] Réponse HTTP non valide', { voteId, httpStatus: providerResponse.status, providerCode: data?.error?.code || null });
+    return res.status(502).json({ error: 'Monerails ne peut pas encore communiquer le statut du paiement.' });
+  }
+
+  const collection = data.data || data;
+  const status = String(collection.status || 'processing').toLowerCase();
+  if (status === 'succeeded') {
+    const paidAmount = Number(collection.amount);
+    const paidCurrency = String(collection.currency || '').toUpperCase();
+    const expectedAmount = Number(vote.charged_amount);
+    if (paidCurrency !== String(vote.charged_currency || '').toUpperCase() ||
+        !Number.isInteger(paidAmount) || paidAmount !== expectedAmount) {
+      console.error('[MONERAILS STATUS] Paiement non conforme', { voteId, paidAmount, expectedAmount, paidCurrency });
+      return res.status(409).json({ error: 'Le montant ou la devise confirmés par Monerails ne correspondent pas à la demande.' });
+    }
+    await pool.query(`
+      UPDATE vote_transactions
+      SET status='confirmed', confirmed_at=COALESCE(confirmed_at,NOW()),
+          provider_transaction_id=$2, net_amount=$3
+      WHERE id=$1 AND status='pending'
+    `, [vote.id, String(collection.id || vote.provider_reference), Number(collection.net ?? paidAmount)]);
+    return res.json({ status: 'succeeded', payment_confirmed: true, message: 'Paiement confirmé. Vos votes ont été enregistrés.' });
+  }
+  if (['failed', 'expired'].includes(status)) {
+    await pool.query(`UPDATE vote_transactions SET status='failed', provider_transaction_id=$2 WHERE id=$1 AND status='pending'`,
+      [vote.id, String(collection.id || vote.provider_reference)]);
+    const detail = String(collection.failure_message || '').trim();
+    return res.json({ status, payment_confirmed: false,
+      message: detail || (status === 'expired' ? 'Le délai de validation du paiement a expiré.' : 'Paiement refusé par l’opérateur. Aucun vote n’a été ajouté.') });
+  }
+
+  return res.json({ status, payment_confirmed: false,
+    message: 'Votre code a été transmis. L’opérateur vérifie encore le paiement. Ne recommencez pas le paiement.' });
 }));
 
 app.get('/api/payments/gnf-quote', asyncHandler(async (req, res) => {
