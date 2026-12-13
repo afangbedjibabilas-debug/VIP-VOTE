@@ -679,6 +679,12 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE categories
+      ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active','paused'));
+    ALTER TABLE competitions
+      ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT FALSE;
+
     CREATE TABLE IF NOT EXISTS candidates (
       id BIGSERIAL PRIMARY KEY,
       category_id BIGINT NOT NULL REFERENCES categories(id)
@@ -888,7 +894,7 @@ function allowRoles(...roles) {
 
 async function getCompetition(id) {
   const result = await pool.query(
-    'SELECT * FROM competitions WHERE id = $1',
+    'SELECT * FROM competitions WHERE id = $1 AND COALESCE(is_deleted, FALSE) = FALSE',
     [id]
   );
   return result.rows[0] || null;
@@ -1222,7 +1228,7 @@ app.get('/api/competitions', asyncHandler(async (req, res) => {
            ) AS total_votes
     FROM competitions c
     JOIN users u ON u.id = c.organizer_id
-    WHERE c.status IN ('published', 'closed')
+    WHERE c.status IN ('published', 'closed') AND COALESCE(c.is_deleted, FALSE) = FALSE
     ORDER BY c.created_at DESC
   `);
 
@@ -1241,7 +1247,7 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
            u.full_name AS organizer_name
     FROM competitions c
     JOIN users u ON u.id = c.organizer_id
-    WHERE c.id = $1 AND c.status IN ('published', 'closed')
+    WHERE c.id = $1 AND c.status IN ('published', 'closed') AND COALESCE(c.is_deleted, FALSE) = FALSE
   `, [req.params.id]);
 
   if (!competition.rows.length) {
@@ -1249,7 +1255,7 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
   }
 
   const categories = await pool.query(`
-    SELECT cat.id, cat.name,
+    SELECT cat.id, cat.name, cat.status,
       COALESCE(
         json_agg(json_build_object(
           'id', ca.id,
@@ -1262,7 +1268,7 @@ app.get('/api/competitions/:id', asyncHandler(async (req, res) => {
     FROM categories cat
     LEFT JOIN candidates ca ON ca.category_id = cat.id
     WHERE cat.competition_id = $1
-    GROUP BY cat.id, cat.name
+    GROUP BY cat.id, cat.name, cat.status
     ORDER BY cat.id
   `, [req.params.id]);
 
@@ -1290,7 +1296,7 @@ app.get('/api/organizer/competitions/:id', authenticate,
     }
 
     const categories = await pool.query(`
-      SELECT cat.id, cat.name,
+      SELECT cat.id, cat.name, cat.status,
         COALESCE(
           json_agg(json_build_object(
             'id', ca.id,
@@ -1303,7 +1309,7 @@ app.get('/api/organizer/competitions/:id', authenticate,
       FROM categories cat
       LEFT JOIN candidates ca ON ca.category_id = cat.id
       WHERE cat.competition_id = $1
-      GROUP BY cat.id, cat.name
+      GROUP BY cat.id, cat.name, cat.status
       ORDER BY cat.id
     `, [req.params.id]);
 
@@ -1410,7 +1416,7 @@ app.get('/api/organizer/competitions', authenticate,
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
       SELECT * FROM competitions
-      WHERE organizer_id = $1
+      WHERE organizer_id = $1 AND COALESCE(is_deleted, FALSE) = FALSE
       ORDER BY created_at DESC
     `, [req.user.id]);
 
@@ -1662,6 +1668,24 @@ app.patch('/api/competitions/:id/status', authenticate,
   })
 );
 
+// SUPPRESSION LOGIQUE : masque l'événement sans effacer les votes ni les paiements
+app.delete('/api/competitions/:id', authenticate,
+  allowRoles('organizer', 'admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) return res.status(400).json({ error: 'Identifiant invalide.' });
+    const comp = await canManageCompetition(req, req.params.id);
+    if (comp === null) return res.status(404).json({ error: 'Événement introuvable.' });
+    if (comp === false) return res.status(403).json({ error: 'Accès refusé.' });
+    const result = await pool.query(
+      `UPDATE competitions SET is_deleted = TRUE
+       WHERE id = $1 AND COALESCE(is_deleted, FALSE) = FALSE RETURNING id`,
+      [req.params.id]
+    );
+    if (!result.rows.length) return res.status(404).json({ error: 'Événement déjà supprimé.' });
+    res.json({ success: true, message: 'Événement retiré de la liste. Les historiques sont conservés.' });
+  })
+);
+
 // CATÉGORIES
 app.post('/api/competitions/:id/categories', authenticate,
   allowRoles('organizer', 'admin'),
@@ -1679,6 +1703,26 @@ app.post('/api/competitions/:id/categories', authenticate,
     `, [req.params.id, name]);
 
     res.status(201).json({ category: result.rows[0] });
+  })
+);
+
+// PAUSE / REPRISE INDÉPENDANTE D'UNE CATÉGORIE
+app.patch('/api/categories/:id/status', authenticate,
+  allowRoles('organizer', 'admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) return res.status(400).json({ error: 'Identifiant de catégorie invalide.' });
+    const status = String(req.body.status || '').toLowerCase();
+    if (!['active', 'paused'].includes(status)) return res.status(400).json({ error: 'Statut de catégorie invalide.' });
+    const found = await pool.query('SELECT id, competition_id FROM categories WHERE id = $1', [req.params.id]);
+    if (!found.rows.length) return res.status(404).json({ error: 'Catégorie introuvable.' });
+    const comp = await canManageCompetition(req, found.rows[0].competition_id);
+    if (comp === null) return res.status(404).json({ error: 'Événement introuvable.' });
+    if (comp === false) return res.status(403).json({ error: 'Accès refusé.' });
+    const updated = await pool.query(
+      'UPDATE categories SET status = $1 WHERE id = $2 RETURNING id, name, status',
+      [status, req.params.id]
+    );
+    res.json({ category: updated.rows[0] });
   })
 );
 
@@ -1845,8 +1889,9 @@ app.post('/api/votes/prepare', optionalAuthenticate,
     }
 
     const candidateResult = await pool.query(`
-      SELECT ca.id, cat.competition_id, comp.status AS competition_status,
-             comp.vote_price, comp.currency, comp.start_at, comp.end_at
+      SELECT ca.id, cat.competition_id, cat.status AS category_status,
+             comp.status AS competition_status, comp.vote_price, comp.currency,
+             comp.start_at, comp.end_at
       FROM candidates ca
       JOIN categories cat ON cat.id = ca.category_id
       JOIN competitions comp ON comp.id = cat.competition_id
@@ -1855,6 +1900,9 @@ app.post('/api/votes/prepare', optionalAuthenticate,
     const candidate = candidateResult.rows[0];
     if (!candidate || candidate.competition_status !== 'published') {
       return res.status(400).json({ error: 'Vote indisponible : la compétition n’est pas publiée ou est clôturée' });
+    }
+    if (candidate.category_status === 'paused') {
+      return res.status(400).json({ error: 'Cette catégorie est temporairement en pause. Les votes sont suspendus.' });
     }
     const now = Date.now();
     if ((candidate.start_at && now < Date.parse(candidate.start_at)) ||
