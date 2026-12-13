@@ -209,6 +209,16 @@ header .headerbtn{color:#17345f}
 @media(max-width:600px){.public-ranking{padding:14px;border-radius:18px}.public-podium{gap:7px}.public-podium-card{padding:12px 6px;border-radius:16px}.public-podium-card .podium-name{font-size:11px}.public-podium-card .podium-votes{font-size:19px}.public-nominees{padding:12px}.public-nominee-row{grid-template-columns:38px 58px minmax(0,1fr);gap:8px;padding:10px}.public-nominee-rank{width:34px;height:34px;font-size:17px}.public-nominee-photo{width:56px;height:56px}.public-nominee-votes{grid-column:3;justify-self:start;padding:5px 9px;font-size:12px}.public-nominee-actions .btn{padding:7px 10px;font-size:11px}}
 @media(max-width:370px){.public-podium-card .podium-votes{font-size:16px}.public-nominee-row{grid-template-columns:32px 48px minmax(0,1fr);gap:6px}.public-nominee-photo{width:47px;height:47px}}
 
+/* Espace organisateur : options à gauche, informations à droite */
+.organizer-event-row{display:grid;grid-template-columns:minmax(190px,.72fr) minmax(0,1.6fr);gap:18px;align-items:stretch}
+.organizer-event-options{display:flex;flex-direction:column;gap:8px;padding:14px;background:#f1f6ff;border:1px solid #d7e5f8;border-radius:14px}
+.organizer-event-options .btn{width:100%;justify-content:center}
+.organizer-event-info{min-width:0;padding:8px 4px}
+.organizer-category-row{display:grid;grid-template-columns:minmax(170px,.65fr) minmax(0,1.7fr);gap:14px;align-items:start}
+.organizer-category-tools{display:flex;flex-direction:column;gap:8px;padding:12px;background:#f1f6ff;border:1px solid #d7e5f8;border-radius:12px}
+.organizer-category-content{min-width:0}
+.badge.paused{background:#fff0d8;color:#8a4b00}
+@media(max-width:650px){.organizer-event-row,.organizer-category-row{grid-template-columns:1fr}.organizer-event-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.organizer-event-options .btn{font-size:12px;padding:10px 8px}.organizer-category-tools{display:grid;grid-template-columns:1fr 1fr}}
 </style>
 </head>
 <body>
@@ -671,6 +681,7 @@ async function openCompetition(id){
   const c=r.competition||r;
   const categories=r.categories||c.categories||[];
   publicRankingCandidateLookup={};
+  publicPausedCategoryIds=new Set(categories.filter(cat=>cat.status==='paused').map(cat=>String(cat.id)));
   categories.forEach(cat=>(cat.candidates||[]).forEach(candidate=>{publicRankingCandidateLookup[String(candidate.id)]=candidate;}));
   publicRankingCompetitionContext={id:c.id||id,price:Number(c.vote_price||0),currency:c.currency||"XOF",status:c.status||""};
   const canShareCandidateLinks=!!currentUser && (currentUser.role==="admin" || (currentUser.role==="organizer" && String(c.organizer_id)===String(currentUser.id)));
@@ -703,9 +714,11 @@ async function openCompetition(id){
       <h3>${esc(k.name)}</h3>
       <p>${esc(k.biography||"")}</p>
       <div class="actions">
-       ${c.status === "closed"
-  ? '<span class="badge">Votes clôturés</span>'
-  : `<button class="btn" onclick="showVotePanel('${esc(k.id)}',${Number(c.vote_price||0)},'${esc(c.currency||"XOF")}','${esc(k.name)}')">Voter</button>`}
+       ${cat.status === "paused"
+  ? '<span class="badge paused">Catégorie en pause</span>'
+  : (c.status === "closed"
+    ? '<span class="badge">Votes clôturés</span>'
+    : `<button class="btn" onclick="showVotePanel('${esc(k.id)}',${Number(c.vote_price||0)},'${esc(c.currency||"XOF")}','${esc(k.name)}')">Voter</button>`)}
        ${canShareCandidateLinks ? `<button class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(k.id)}','${esc(k.name)}')">Copier le lien du candidat</button>` : ""}
       </div>
       <div id="vote-panel-${esc(k.id)}"></div>
@@ -729,6 +742,7 @@ async function openCompetition(id){
 }
 
 let publicRankingCandidateLookup={};
+let publicPausedCategoryIds=new Set();
 let publicRankingCompetitionContext={id:null,price:0,currency:"XOF",status:""};
 
 function renderPublicRanking(items, categoryName, context={}){
@@ -756,9 +770,11 @@ function renderPublicRanking(items, categoryName, context={}){
  const list=rows.map((x,i)=>{
   const photo=photoFor(x),name=nameFor(x),votes=Number(x.total_votes||0),pct=Math.max(0,Math.min(100,(votes/maxVotes)*100));
   const candidateId=x.candidate_id||x.id||candidateFor(x).id;
-  const voteButton=(candidateId&&context.competitionId&&context.status!=="closed")
+  const voteButton=context.categoryPaused
+   ? `<span class="badge paused">Catégorie en pause</span>`
+   : ((candidateId&&context.competitionId&&context.status!=="closed")
    ? `<button class="btn" type="button" onclick="showVotePanel('${esc(candidateId)}',${Number(context.price||0)},'${esc(context.currency||"XOF")}','${esc(name)}')">Voter</button>`
-   : (context.status==="closed"?`<span class="badge">Votes clôturés</span>`:"");
+   : (context.status==="closed"?`<span class="badge">Votes clôturés</span>`:""));
   const copyButton=(candidateId&&context.competitionId&&currentUser&&["admin","organizer"].includes(currentUser.role))
    ? `<button class="btn secondary" type="button" onclick="copyCandidateLink('${esc(context.competitionId)}','${esc(candidateId)}','${esc(name)}')">Copier le lien</button>`: "";
   return `<article class="public-nominee-row rank-${i+1}">
@@ -793,7 +809,8 @@ function renderCategoryRankings(rows){
    competitionId:publicRankingCompetitionContext.id,
    price:publicRankingCompetitionContext.price,
    currency:publicRankingCompetitionContext.currency,
-   status:publicRankingCompetitionContext.status
+   status:publicRankingCompetitionContext.status,
+   categoryPaused:publicPausedCategoryIds.has(String(key))
   });
  });
 }
@@ -1371,19 +1388,36 @@ async function loadMyCompetitions(){
   const r=await api("/api/organizer/competitions");
   const list=Array.isArray(r)?r:(r.competitions||[]);
   box.innerHTML=list.map(c=>`
-   <div class="card">
-    <h3>${esc(c.title)}</h3>
-    <p>Statut : <span class="badge">${esc(c.status)}</span></p>
-    <div class="actions">
+   <div class="card organizer-event-row">
+    <div class="organizer-event-options">
      <button class="btn secondary" onclick="editCompetition('${esc(c.id)}')">Modifier l’événement</button>
-     <button class="btn secondary" onclick="manageCompetition('${esc(c.id)}')">Gérer</button>
+     <button class="btn secondary" onclick="manageCompetition('${esc(c.id)}')">Gérer les catégories</button>
      <button class="btn green" onclick="setStatus('${esc(c.id)}','published')">Publier</button>
-     <button class="btn secondary" onclick="setStatus('${esc(c.id)}','paused')">Suspendre</button>
+     <button class="btn secondary" onclick="setStatus('${esc(c.id)}','paused')">Suspendre l’événement</button>
      <button class="btn red" onclick="setStatus('${esc(c.id)}','closed')">Clôturer</button>
+     <button class="btn red" onclick="deleteCompetition('${esc(c.id)}','${esc(c.title)}')">Supprimer l’événement</button>
+    </div>
+    <div class="organizer-event-info">
+     <h3>${esc(c.title)}</h3>
+     <p>Statut : <span class="badge">${esc(c.status)}</span></p>
+     <p class="muted small">${esc(c.country||"Pays non précisé")} · ${money(c.vote_price,c.currency||"XOF")} par vote</p>
+     <p class="muted small">Début : ${fmtDate(c.start_at)} · Fin : ${fmtDate(c.end_at)}</p>
     </div>
    </div>
   `).join("")||"<p>Aucune compétition créée.</p>";
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+}
+
+async function deleteCompetition(id,title){
+ if(!confirm('Supprimer « '+title+' » de votre espace ? L’événement sera masqué au public, mais les votes, paiements et historiques seront conservés.'))return;
+ try{
+  await api('/api/competitions/'+encodeURIComponent(id),{method:'DELETE'});
+  message('Événement supprimé de votre liste. Les historiques sont conservés.');
+  const edit=document.getElementById('editCompetition');if(edit)edit.innerHTML='';
+  const manage=document.getElementById('manageCompetition');if(manage)manage.innerHTML='';
+  await loadMyCompetitions();
+  await loadCompetitions();
+ }catch(err){message(err.message,true)}
 }
 
 async function editCompetition(id){
@@ -1451,6 +1485,17 @@ async function setStatus(id,status){
  }catch(err){message(err.message,true)}
 }
 
+async function setCategoryStatus(categoryId,status,competitionId){
+ const action=status==='paused'?'mettre cette catégorie en pause':'reprendre cette catégorie';
+ if(!confirm('Confirmer : '+action+' ?'))return;
+ try{
+  await api('/api/categories/'+encodeURIComponent(categoryId)+'/status',{method:'PATCH',body:JSON.stringify({status})});
+  message(status==='paused'?'Catégorie mise en pause.':'Catégorie réactivée.');
+  await manageCompetition(competitionId);
+  await loadCompetitions();
+ }catch(err){message(err.message,true)}
+}
+
 async function manageCompetition(id){
  const box=document.getElementById("manageCompetition");
  box.innerHTML="<div class='card'>Chargement...</div>";
@@ -1472,8 +1517,13 @@ async function manageCompetition(id){
     <h3>Catégories</h3>
     <div id="categoryList">
      ${categories.map(cat=>`
-      <div class="card">
-       <b>${esc(cat.name)}</b>
+      <div class="card organizer-category-row">
+       <div class="organizer-category-tools">
+        <b>${esc(cat.name)}</b>
+        <span class="badge ${cat.status==='paused'?'paused':'green'}">${cat.status==='paused'?'En pause':'Active'}</span>
+        <button type="button" class="btn ${cat.status==='paused'?'green':'secondary'}" onclick="setCategoryStatus('${esc(cat.id)}','${cat.status==='paused'?'active':'paused'}','${esc(id)}')">${cat.status==='paused'?'Reprendre la catégorie':'Mettre en pause'}</button>
+       </div>
+       <div class="organizer-category-content">
        <form class="candidateForm" data-category="${esc(cat.id)}">
         <label>Nom du candidat</label><input name="name" required>
         <label>Biographie</label><textarea name="biography"></textarea>
@@ -1504,6 +1554,7 @@ async function manageCompetition(id){
   </div>
  `).join("")||"<p>Aucun candidat enregistré.</p>"}
 </div>
+       </div>
       </div>
      `).join("")||"<p>Aucune catégorie.</p>"}
     </div>
