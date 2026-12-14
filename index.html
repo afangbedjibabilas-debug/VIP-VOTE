@@ -405,6 +405,14 @@ header .headerbtn{color:#17345f}
  <div id="adminWorkspace" class="hidden">
   <div id="adminStats" class="grid"></div>
   <div class="card">
+   <h3>Gestion des accès à l’espace Vote du Jury</h3>
+   <p class="small muted">Activez ou désactivez individuellement l’accès des organisateurs, y compris ceux dont le compte existe déjà. Cette autorisation est indépendante de la validation du compte organisateur.</p>
+   <button class="btn secondary" onclick="loadAdminJuryAccess()">Actualiser les autorisations</button>
+   <div id="adminJuryAccess" class="tablewrap">Chargement des organisateurs...</div>
+   <h4>Historique des autorisations</h4>
+   <div id="adminJuryAccessAudit" class="tablewrap">Chargement de l’historique...</div>
+  </div>
+  <div class="card">
    <h3>Utilisateurs</h3>
    <button class="btn secondary" onclick="loadAdminUsers()">Charger les utilisateurs</button>
    <div id="adminUsers" class="tablewrap"></div>
@@ -1575,9 +1583,12 @@ async function manageCompetition(id){
      <label><input style="width:auto" type="checkbox" name="public"> Points publics après verrouillage</label><br>
      <button class="btn">Enregistrer</button>
     </form>
-    <h3>Points du jury par candidat</h3>
-    <p class="small muted">Seuls les organisateurs autorisés et les administrateurs peuvent consulter et modifier ces points. La valeur saisie remplace l'ancienne valeur.</p>
-    <div id="organizerJuryPoints">Chargement des candidats...</div>
+    ${(currentUser?.role==="admin"||currentUser?.can_manage_jury_points)?`
+    <div class="organizer-jury-workspace">
+     <h3>Espace Vote du Jury</h3>
+     <p class="small muted">Saisissez les points du jury pour les candidats de cette compétition.</p>
+     <div id="organizerJuryPoints">Chargement des candidats...</div>
+    </div>`:""}
    </div>`;
 
   document.getElementById("categoryForm").addEventListener("submit",async ev=>{
@@ -1825,6 +1836,66 @@ async function loadAdmin(){
  loadAdminUsers();
  loadAdminCompetitions();
  loadAdminOrganizerRequests();
+ loadAdminJuryAccess();
+}
+
+async function loadAdminJuryAccess(){
+ const box=document.getElementById("adminJuryAccess");
+ const auditBox=document.getElementById("adminJuryAccessAudit");
+ if(!box)return;
+ box.innerHTML="Chargement des organisateurs...";
+ try{
+  const r=await api("/api/admin/organizer-jury-access");
+  const organizers=r.organizers||[];
+  if(!organizers.length){
+   box.innerHTML="<p>Aucun compte organisateur enregistré.</p>";
+  }else{
+   box.innerHTML=`<table>
+    <thead><tr><th>Organisateur</th><th>E-mail</th><th>Pays</th><th>Compte</th><th>Accès Vote du Jury</th><th>Action</th></tr></thead>
+    <tbody>${organizers.map(o=>`
+     <tr>
+      <td>${esc(o.full_name)}</td>
+      <td>${esc(o.email)}</td>
+      <td>${esc(o.country||"—")}</td>
+      <td>${esc(o.status||"active")}</td>
+      <td>${o.can_manage_jury_points?'<span class="badge green">Activé</span>':'<span class="badge">Désactivé</span>'}</td>
+      <td><button class="btn ${o.can_manage_jury_points?'red':'green'}" onclick="setOrganizerJuryAccess('${esc(o.id)}',${!o.can_manage_jury_points})">${o.can_manage_jury_points?'Désactiver':'Activer l’accès'}</button></td>
+     </tr>`).join("")}
+    </tbody></table>`;
+  }
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+
+ if(auditBox){
+  auditBox.innerHTML="Chargement de l’historique...";
+  try{
+   const a=await api("/api/admin/organizer-jury-access/audit");
+   const history=a.history||[];
+   auditBox.innerHTML=history.length?`<table>
+    <thead><tr><th>Date</th><th>Organisateur</th><th>Modification</th><th>Administrateur</th></tr></thead>
+    <tbody>${history.map(item=>`
+     <tr>
+      <td>${fmtDate(item.changed_at)}</td>
+      <td>${esc(item.organizer_name)}<br><span class="small muted">${esc(item.organizer_email)}</span></td>
+      <td>${item.new_value?'<span class="badge green">Accès activé</span>':'<span class="badge">Accès désactivé</span>'}</td>
+      <td>${esc(item.admin_name||"Administration")}</td>
+     </tr>`).join("")}
+    </tbody></table>`:"<p>Aucune modification enregistrée pour le moment.</p>";
+  }catch(err){auditBox.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+ }
+}
+
+async function setOrganizerJuryAccess(id,enabled){
+ const action=enabled?"activer":"désactiver";
+ if(!confirm("Confirmer : "+action+" l’accès à l’espace Vote du Jury pour cet organisateur ?"))return;
+ try{
+  const r=await api("/api/admin/organizer-jury-access/"+encodeURIComponent(id),{
+   method:"PATCH",body:JSON.stringify({enabled})
+  });
+  message(r.message||"Autorisation mise à jour.");
+  await loadAdminJuryAccess();
+  // Si l’organisateur concerné est l’utilisateur connecté dans une autre session,
+  // son accès sera réévalué par le serveur à la prochaine requête protégée.
+ }catch(err){message(err.message,true)}
 }
 
 async function loadAdminUsers(){
@@ -1834,7 +1905,7 @@ async function loadAdminUsers(){
   const r=await api("/api/admin/users");
   const users=Array.isArray(r)?r:(r.users||[]);
   box.innerHTML=`
-   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Statut</th><th>Services</th><th>Points jury</th><th>Modification</th></tr></thead>
+   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Statut</th><th>Services</th><th>Modification</th></tr></thead>
    <tbody>
    ${users.map(u=>`
     <tr>
@@ -1843,7 +1914,6 @@ async function loadAdminUsers(){
      <td>${esc(u.role)}</td>
      <td>${esc(u.status || "active")}</td>
      <td>${(u.services||[]).map(service=>esc(service)).join(", ")||"—"}</td>
-     <td><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="jury-permission-${esc(u.id)}" ${u.can_manage_jury_points?"checked":""} style="width:auto;margin:0" ${u.role!=="organizer"?"disabled":""}> Autoriser</label></td>
      <td>
       <select id="role-${esc(u.id)}" ${String(u.id)===String(currentUser.id)?"disabled":""}>
        ${["voter","organizer","jury","admin"].map(role=>`<option value="${role}" ${u.role===role?"selected":""}>${role}</option>`).join("")}
@@ -1870,7 +1940,7 @@ async function updateUser(id){
   try{
     await api("/api/admin/users/"+encodeURIComponent(id),{
       method:"PATCH",
-      body:JSON.stringify({role,status,can_manage_jury_points:!!document.getElementById("jury-permission-"+id)?.checked})
+      body:JSON.stringify({role,status})
     });
 
     message("Membre mis à jour.");
