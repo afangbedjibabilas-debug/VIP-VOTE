@@ -310,6 +310,13 @@ header .headerbtn{color:#17345f}
     <option>Niger</option><option>République démocratique du Congo</option>
     <option>République du Congo</option><option>Autre</option>
    </select>
+   <label>Services souhaités</label>
+   <div class="card" style="padding:12px;margin:6px 0 13px">
+    <label style="display:flex;gap:9px;align-items:center"><input type="checkbox" name="services" value="vote" checked style="width:auto;margin:0"> Vote</label>
+    <label style="display:flex;gap:9px;align-items:center"><input type="checkbox" name="services" value="billetterie" style="width:auto;margin:0"> Billetterie</label>
+    <label style="display:flex;gap:9px;align-items:center"><input type="checkbox" name="services" value="gofarming" style="width:auto;margin:0"> GoFarming</label>
+    <p class="small muted">Vous pourrez utiliser un seul compte pour les services sélectionnés. Les modules Billetterie et GoFarming seront activés progressivement.</p>
+   </div>
    <label>Langue</label>
    <select name="language"><option value="fr">Français</option><option value="en">English</option></select>
    <label>Mot de passe (10 caractères minimum)</label>
@@ -563,7 +570,9 @@ async function refreshUser(){
 
 document.getElementById("registerForm").addEventListener("submit",async e=>{
  e.preventDefault();
- const data=Object.fromEntries(new FormData(e.target).entries());
+ const formData=new FormData(e.target);
+ const data=Object.fromEntries(formData.entries());
+ data.services=formData.getAll("services");
  try{
   const r=await api("/api/auth/register",{method:"POST",body:JSON.stringify(data)});
   if(r.token){
@@ -1738,6 +1747,10 @@ async function openCandidateEditor(candidateId){
 async function loadOrganizerJuryPoints(competitionId){
  const box=document.getElementById("organizerJuryPoints");
  if(!box)return;
+ if(currentUser?.role!=="admin"&&!currentUser?.can_manage_jury_points){
+  box.innerHTML='<div class="notice">La saisie des points du jury n’est pas encore autorisée pour votre compte. Contactez l’administration.</div>';
+  return;
+ }
  box.textContent="Chargement des candidats...";
  try{
   const r=await api("/api/organizer/competitions/"+encodeURIComponent(competitionId)+"/jury-points");
@@ -1755,6 +1768,7 @@ async function loadOrganizerJuryPoints(competitionId){
 }
 
 async function saveOrganizerJuryPoints(candidateId,competitionId){
+ if(currentUser?.role!=="admin"&&!currentUser?.can_manage_jury_points){message("Permission non accordée par l’administration.",true);return}
  const input=document.getElementById("jury-points-"+candidateId);
  const points=Number(input?.value);
  if(!Number.isFinite(points)||points<0){message("Saisissez un nombre de points valide.",true);return}
@@ -1820,7 +1834,7 @@ async function loadAdminUsers(){
   const r=await api("/api/admin/users");
   const users=Array.isArray(r)?r:(r.users||[]);
   box.innerHTML=`
-   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Statut</th><th>Modification</th></tr></thead>
+   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Statut</th><th>Services</th><th>Points jury</th><th>Modification</th></tr></thead>
    <tbody>
    ${users.map(u=>`
     <tr>
@@ -1828,6 +1842,8 @@ async function loadAdminUsers(){
      <td>${esc(u.email)}</td>
      <td>${esc(u.role)}</td>
      <td>${esc(u.status || "active")}</td>
+     <td>${(u.services||[]).map(service=>esc(service)).join(", ")||"—"}</td>
+     <td><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="jury-permission-${esc(u.id)}" ${u.can_manage_jury_points?"checked":""} style="width:auto;margin:0" ${u.role!=="organizer"?"disabled":""}> Autoriser</label></td>
      <td>
       <select id="role-${esc(u.id)}" ${String(u.id)===String(currentUser.id)?"disabled":""}>
        ${["voter","organizer","jury","admin"].map(role=>`<option value="${role}" ${u.role===role?"selected":""}>${role}</option>`).join("")}
@@ -1854,7 +1870,7 @@ async function updateUser(id){
   try{
     await api("/api/admin/users/"+encodeURIComponent(id),{
       method:"PATCH",
-      body:JSON.stringify({role,status})
+      body:JSON.stringify({role,status,can_manage_jury_points:!!document.getElementById("jury-permission-"+id)?.checked})
     });
 
     message("Membre mis à jour.");
