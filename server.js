@@ -658,6 +658,17 @@ async function initializeDatabase() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS can_manage_jury_points BOOLEAN NOT NULL DEFAULT FALSE;
+
+    CREATE TABLE IF NOT EXISTS user_services (
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      service VARCHAR(30) NOT NULL CHECK (service IN ('vote','billetterie','gofarming')),
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_id, service)
+    );
+
     CREATE TABLE IF NOT EXISTS competitions (
       id BIGSERIAL PRIMARY KEY,
       organizer_id BIGINT NOT NULL REFERENCES users(id),
@@ -966,6 +977,15 @@ app.post('/api/auth/register', authLimiter,
       return res.status(400).json({ error: 'Email invalide' });
     }
 
+    const allowedServices = ['vote', 'billetterie', 'gofarming'];
+    const selectedServices = Array.isArray(services)
+      ? [...new Set(services.map(value => String(value)))]
+          .filter(value => allowedServices.includes(value))
+      : ['vote'];
+    if (!selectedServices.length) {
+      return res.status(400).json({ error: 'Sélectionnez au moins un service.' });
+    }
+
     const hash = await bcrypt.hash(password, 12);
     const result = await pool.query(`
   INSERT INTO users
@@ -983,6 +1003,13 @@ app.post('/api/auth/register', authLimiter,
 ]);
 
     const user = result.rows[0];
+    await pool.query(`
+      INSERT INTO user_services (user_id, service)
+      SELECT $1, unnest($2::text[])
+      ON CONFLICT (user_id, service) DO UPDATE SET enabled = TRUE
+    `, [user.id, selectedServices]);
+    user.services = selectedServices;
+    user.can_manage_jury_points = false;
     res.status(201).json({
       message: 'Compte créé',
       user,
@@ -1006,7 +1033,8 @@ app.post('/api/auth/login', authLimiter,
     const result = await pool.query(
       `SELECT id, full_name, email, password_hash, role,
               country, preferred_language, status,
-              organizer_request_status, organizer_requested_at
+              organizer_request_status, organizer_requested_at,
+              can_manage_jury_points
        FROM users WHERE email = $1`,
       [email]
     );
@@ -1029,9 +1057,20 @@ app.post('/api/auth/login', authLimiter,
   })
 );
 
-app.get('/api/auth/me', authenticate, (req, res) => {
-  res.json({ user: req.user });
-});
+app.get('/api/auth/me', authenticate, asyncHandler(async (req, res) => {
+  const services = await pool.query(
+    `SELECT service FROM user_services WHERE user_id = $1 AND enabled = TRUE ORDER BY service`,
+    [req.user.id]
+  );
+  const permission = await pool.query(
+    `SELECT can_manage_jury_points FROM users WHERE id = $1`, [req.user.id]
+  );
+  res.json({ user: {
+    ...req.user,
+    services: services.rows.map(row => row.service),
+    can_manage_jury_points: Boolean(permission.rows[0]?.can_manage_jury_points)
+  }});
+}));
 
 // E-MAILS ORGANISATEUR : ACTIVÉS APRÈS CONFIGURATION SMTP GMAIL
 async function sendOrganizerEmail(user, decision) {
@@ -1323,6 +1362,14 @@ app.get('/api/organizer/competitions/:id/jury-points', authenticate,
     if (!validId(req.params.id)) {
       return res.status(400).json({ error: 'Identifiant invalide' });
     }
+    if (req.user.role !== 'admin') {
+      const permission = await pool.query(
+        `SELECT can_manage_jury_points FROM users WHERE id = $1`, [req.user.id]
+      );
+      if (!permission.rows[0]?.can_manage_jury_points) {
+        return res.status(403).json({ error: 'L’administration ne vous a pas autorisé à saisir les points du jury.' });
+      }
+    }
     const competition = await canManageCompetition(req, req.params.id);
     if (competition === null) return res.status(404).json({ error: 'Compétition introuvable' });
     if (competition === false) return res.status(403).json({ error: 'Accès refusé' });
@@ -1353,6 +1400,14 @@ app.patch('/api/organizer/candidates/:id/jury-points', authenticate,
     }
     const candidate = await getCandidate(req.params.id);
     if (!candidate) return res.status(404).json({ error: 'Candidat introuvable' });
+    if (req.user.role !== 'admin') {
+      const permission = await pool.query(
+        `SELECT can_manage_jury_points FROM users WHERE id = $1`, [req.user.id]
+      );
+      if (!permission.rows[0]?.can_manage_jury_points) {
+        return res.status(403).json({ error: 'L’administration ne vous a pas autorisé à saisir les points du jury.' });
+      }
+    }
     const competition = await canManageCompetition(req, candidate.competition_id);
     if (competition === null) return res.status(404).json({ error: 'Compétition introuvable' });
     if (competition === false) return res.status(403).json({ error: 'Accès refusé' });
@@ -2305,8 +2360,11 @@ app.patch('/api/admin/organizer-requests/:id', authenticate, allowRoles('admin')
 app.get('/api/admin/users', authenticate, allowRoles('admin'),
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
-      SELECT id, full_name, email, role, country, status, created_at
-      FROM users ORDER BY created_at DESC
+      SELECT u.id, u.full_name, u.email, u.role, u.country, u.status,
+             u.can_manage_jury_points, u.created_at,
+             COALESCE((SELECT json_agg(us.service ORDER BY us.service)
+                       FROM user_services us WHERE us.user_id = u.id AND us.enabled = TRUE), '[]'::json) AS services
+      FROM users u ORDER BY u.created_at DESC
     `);
     res.json({ users: result.rows });
   })
@@ -2319,6 +2377,11 @@ app.patch('/api/admin/users/:id', authenticate, allowRoles('admin'),
     const statuses = ['active', 'suspended', 'banned'];
     const role = req.body.role;
     const status = req.body.status;
+    const canManageJuryPoints = req.body.can_manage_jury_points;
+
+    if (canManageJuryPoints !== undefined && typeof canManageJuryPoints !== 'boolean') {
+      return res.status(400).json({ error: 'Permission jury invalide.' });
+    }
 
     if ((role !== undefined && !roles.includes(role)) ||
         (status !== undefined && !statuses.includes(status))) {
@@ -2336,10 +2399,13 @@ app.patch('/api/admin/users/:id', authenticate, allowRoles('admin'),
       UPDATE users SET
         role = COALESCE($1, role),
         status = COALESCE($2, status),
+        can_manage_jury_points = COALESCE($3, can_manage_jury_points),
         updated_at = NOW()
-      WHERE id = $3
-      RETURNING id, full_name, email, role, country, status
-    `, [role || null, status || null, req.params.id]);
+      WHERE id = $4
+      RETURNING id, full_name, email, role, country, status, can_manage_jury_points
+    `, [role || null, status || null,
+        canManageJuryPoints === undefined ? null : canManageJuryPoints,
+        req.params.id]);
 
     if (!result.rows.length) {
       return res.status(404).json({ error: 'Utilisateur introuvable' });
