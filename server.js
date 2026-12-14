@@ -814,6 +814,20 @@ async function initializeDatabase() {
     );
   `);
 
+  // Journal d'audit dédié aux autorisations d'accès à l'espace Vote du Jury.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS organizer_jury_permission_audit (
+      id BIGSERIAL PRIMARY KEY,
+      organizer_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      admin_id BIGINT NOT NULL REFERENCES users(id),
+      previous_value BOOLEAN NOT NULL,
+      new_value BOOLEAN NOT NULL,
+      changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_organizer_jury_permission_audit
+      ON organizer_jury_permission_audit(organizer_id, changed_at DESC);
+  `);
+
   // La colonne est maintenant présente : on peut créer son index.
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_votes_provider_transaction
@@ -2356,6 +2370,96 @@ app.patch('/api/admin/organizer-requests/:id', authenticate, allowRoles('admin')
   })
 );
 
+// GESTION DÉDIÉE DES ACCÈS À L'ESPACE VOTE DU JURY
+// La liste inclut tous les comptes organisateurs déjà existants, anciens et nouveaux.
+app.get('/api/admin/organizer-jury-access', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      SELECT id, full_name, email, country, status, created_at,
+             can_manage_jury_points
+      FROM users
+      WHERE role = 'organizer'
+      ORDER BY full_name ASC, created_at DESC
+    `);
+    res.json({ organizers: result.rows });
+  })
+);
+
+app.patch('/api/admin/organizer-jury-access/:id', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({ error: 'Identifiant organisateur invalide.' });
+    }
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({ error: 'Indiquez une autorisation activée ou désactivée.' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const current = await client.query(`
+        SELECT id, full_name, email, can_manage_jury_points
+        FROM users
+        WHERE id = $1 AND role = 'organizer'
+        FOR UPDATE
+      `, [req.params.id]);
+
+      if (!current.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Organisateur introuvable.' });
+      }
+
+      const organizer = current.rows[0];
+      const previous = Boolean(organizer.can_manage_jury_points);
+      const updated = await client.query(`
+        UPDATE users
+        SET can_manage_jury_points = $1, updated_at = NOW()
+        WHERE id = $2 AND role = 'organizer'
+        RETURNING id, full_name, email, can_manage_jury_points
+      `, [enabled, req.params.id]);
+
+      if (previous !== enabled) {
+        await client.query(`
+          INSERT INTO organizer_jury_permission_audit
+            (organizer_id, admin_id, previous_value, new_value)
+          VALUES ($1, $2, $3, $4)
+        `, [req.params.id, req.user.id, previous, enabled]);
+      }
+
+      await client.query('COMMIT');
+      res.json({
+        message: enabled
+          ? 'Accès à l’espace Vote du Jury activé.'
+          : 'Accès à l’espace Vote du Jury désactivé.',
+        organizer: updated.rows[0]
+      });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  })
+);
+
+// HISTORIQUE DES MODIFICATIONS DES AUTORISATIONS JURY
+app.get('/api/admin/organizer-jury-access/audit', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      SELECT a.id, a.previous_value, a.new_value, a.changed_at,
+             u.full_name AS organizer_name, u.email AS organizer_email,
+             admin.full_name AS admin_name
+      FROM organizer_jury_permission_audit a
+      JOIN users u ON u.id = a.organizer_id
+      JOIN users admin ON admin.id = a.admin_id
+      ORDER BY a.changed_at DESC
+      LIMIT 300
+    `);
+    res.json({ history: result.rows });
+  })
+);
+
 // LISTE DES UTILISATEURS
 app.get('/api/admin/users', authenticate, allowRoles('admin'),
   asyncHandler(async (req, res) => {
@@ -2377,11 +2481,6 @@ app.patch('/api/admin/users/:id', authenticate, allowRoles('admin'),
     const statuses = ['active', 'suspended', 'banned'];
     const role = req.body.role;
     const status = req.body.status;
-    const canManageJuryPoints = req.body.can_manage_jury_points;
-
-    if (canManageJuryPoints !== undefined && typeof canManageJuryPoints !== 'boolean') {
-      return res.status(400).json({ error: 'Permission jury invalide.' });
-    }
 
     if ((role !== undefined && !roles.includes(role)) ||
         (status !== undefined && !statuses.includes(status))) {
@@ -2399,13 +2498,10 @@ app.patch('/api/admin/users/:id', authenticate, allowRoles('admin'),
       UPDATE users SET
         role = COALESCE($1, role),
         status = COALESCE($2, status),
-        can_manage_jury_points = COALESCE($3, can_manage_jury_points),
         updated_at = NOW()
-      WHERE id = $4
+      WHERE id = $3
       RETURNING id, full_name, email, role, country, status, can_manage_jury_points
-    `, [role || null, status || null,
-        canManageJuryPoints === undefined ? null : canManageJuryPoints,
-        req.params.id]);
+    `, [role || null, status || null, req.params.id]);
 
     if (!result.rows.length) {
       return res.status(404).json({ error: 'Utilisateur introuvable' });
