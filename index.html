@@ -438,6 +438,14 @@ header .headerbtn{color:#17345f}
 <section id="admin" class="hidden">
  <div class="sectionhead"><h2>Administration VOTIFY</h2><button class="btn secondary" onclick="loadAdmin()">Actualiser</button></div>
  <div id="adminAccess" class="card"></div>
+  <div class="card" id="adminJuryAccessCard">
+   <h3>Gestion des accès à l’espace Vote du Jury</h3>
+   <p class="muted">Activez ou désactivez individuellement l’accès des organisateurs, y compris ceux dont le compte existe déjà. Cette autorisation est indépendante de la validation du compte organisateur.</p>
+   <button class="btn secondary" onclick="loadAdminJuryAccess()">Actualiser les autorisations</button>
+   <div id="adminJuryAccess" class="tablewrap"></div>
+   <h3>Historique des autorisations</h3>
+   <div id="adminJuryAccessHistory" class="tablewrap"></div>
+  </div>
  <div id="adminWorkspace" class="hidden">
   <div id="adminStats" class="grid"></div>
   <div class="card">
@@ -528,7 +536,8 @@ header .headerbtn{color:#17345f}
   </div>
  
 </footer>
-<nav class="bottom-nav" aria-label="Navigation principale">
+<nav class="bottom-nav" aria-label="Navigation principa
+le">
  <button class="bottom-nav-item active" data-page="home" onclick="page('home')"><span class="nav-icon">⌂</span><span>Accueil</span></button>
  <button class="bottom-nav-item" data-page="competitions" onclick="page('competitions')"><span class="nav-icon">▣</span><span>Événements</span></button>
  <button class="bottom-nav-item" data-page="results" onclick="page('results')"><span class="nav-icon">🏆</span><span>Résultats</span></button>
@@ -1846,13 +1855,16 @@ async function saveOrganizerJuryPoints(candidateId,competitionId){
 async function loadAdmin(){
  const access=document.getElementById("adminAccess");
  const workspace=document.getElementById("adminWorkspace");
+ const juryCard=document.getElementById("adminJuryAccessCard");
  if(!currentUser||currentUser.role!=="admin"){
   access.innerHTML='<div class="notice error">Accès réservé à l’administrateur.</div>';
   workspace.classList.add("hidden");
+  juryCard?.classList.add("hidden");
   return;
  }
  access.innerHTML='<span class="badge green">Administrateur connecté</span>';
  workspace.classList.remove("hidden");
+ juryCard?.classList.remove("hidden");
  loadAdminWithdrawals();
  try{
   const r=await api("/api/admin/overview");
@@ -1887,6 +1899,38 @@ async function loadAdmin(){
  loadAdminUsers();
  loadAdminCompetitions();
  loadAdminOrganizerRequests();
+ loadAdminJuryAccess();
+}
+
+async function loadAdminJuryAccess(){
+ const box=document.getElementById("adminJuryAccess");
+ const historyBox=document.getElementById("adminJuryAccessHistory");
+ if(!box||!historyBox)return;
+ box.textContent="Chargement des organisateurs...";
+ historyBox.textContent="Chargement de l’historique...";
+ try{
+  const [usersResult,historyResult]=await Promise.all([
+   api("/api/admin/users"),
+   api("/api/admin/jury-access-history")
+  ]);
+  const users=Array.isArray(usersResult)?usersResult:(usersResult.users||[]);
+  const organizers=users.filter(u=>u.role==="organizer");
+  box.innerHTML=organizers.length?`<table><thead><tr><th>Pays</th><th>Organisateur</th><th>Compte</th><th>Accès Vote du Jury</th><th>Action</th></tr></thead><tbody>${organizers.map(u=>`
+   <tr><td>${esc(u.country||"—")}</td><td>${esc(u.full_name||"")}<br><span class="muted">${esc(u.email||"")}</span></td><td>${esc(u.status||"active")}</td><td><span class="badge ${u.can_manage_jury_points?"green":""}">${u.can_manage_jury_points?"Activé":"Désactivé"}</span></td><td><button class="btn ${u.can_manage_jury_points?"danger":""}" onclick="setOrganizerJuryAccess('${esc(u.id)}',${!u.can_manage_jury_points})">${u.can_manage_jury_points?"Désactiver":"Activer l’accès"}</button></td></tr>
+  `).join("")}</tbody></table>`:"<p>Aucun compte organisateur trouvé.</p>";
+  const history=historyResult.history||[];
+  historyBox.innerHTML=history.length?`<table><thead><tr><th>Date</th><th>Organisateur</th><th>Action</th><th>Administrateur</th></tr></thead><tbody>${history.map(h=>`<tr><td>${esc(new Date(h.created_at).toLocaleString("fr-FR"))}</td><td>${esc(h.organizer_name||"")}<br><span class="muted">${esc(h.organizer_email||"")}</span></td><td>${h.enabled?"Accès activé":"Accès désactivé"}</td><td>${esc(h.admin_name||h.admin_email||"—")}</td></tr>`).join("")}</tbody></table>`:"<p>Aucun historique disponible pour le moment.</p>";
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;historyBox.innerHTML="";}
+}
+
+async function setOrganizerJuryAccess(id,enabled){
+ const action=enabled?"activer":"désactiver";
+ if(!confirm(`Confirmer la volonté d’${action} l’accès Vote du Jury pour cet organisateur ?`))return;
+ try{
+  await api("/api/admin/users/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({can_manage_jury_points:enabled})});
+  message(enabled?"Accès Vote du Jury activé.":"Accès Vote du Jury désactivé.");
+  await Promise.all([loadAdminJuryAccess(),loadAdminUsers()]);
+ }catch(err){message(err.message,true)}
 }
 
 async function loadAdminUsers(){
@@ -2123,3 +2167,4 @@ document.getElementById("ticketEventForm")?.addEventListener("submit",async e=>{
 </script>
 </body>
 </html>
+  
