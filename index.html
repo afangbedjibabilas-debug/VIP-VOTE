@@ -219,6 +219,19 @@ header .headerbtn{color:#17345f}
 .organizer-category-content{min-width:0}
 .badge.paused{background:#fff0d8;color:#8a4b00}
 @media(max-width:650px){.organizer-event-row,.organizer-category-row{grid-template-columns:1fr}.organizer-event-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.organizer-event-options .btn{font-size:12px;padding:10px 8px}.organizer-category-tools{display:grid;grid-template-columns:1fr 1fr}}
+
+/* Services proposés sur la page d'accueil */
+.services-section{margin:22px 0 26px}
+.services-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.service-card{display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:0;padding:21px;border:1px solid #d8e5f5;border-radius:20px;background:linear-gradient(145deg,#fff,#f4f8ff);box-shadow:0 9px 24px rgba(17,47,94,.08)}
+.service-icon{display:grid;place-items:center;width:54px;height:54px;border-radius:16px;background:#e8f2ff;font-size:29px}
+.service-kicker{color:#0871d8;font-size:11px;font-weight:900;letter-spacing:.09em;text-transform:uppercase}
+.service-card h3{margin:4px 0 7px;color:#102b5e;font:800 22px "Sora",sans-serif}
+.service-card p{margin:0;color:#5d6e87;font-size:14px;line-height:1.65}
+.service-card .btn{margin-top:auto}
+.services-footnote{margin:10px 2px 0;color:#64748b;font-size:12px;text-align:center}
+@media(max-width:640px){.services-grid{grid-template-columns:1fr}.service-card{padding:18px}.service-card h3{font-size:20px}}
+
 </style>
 </head>
 <body>
@@ -249,6 +262,27 @@ header .headerbtn{color:#17345f}
    <button class="btn secondary" onclick="page('register')">Créer un compte</button>
   </div>
  </div>
+
+ <section class="services-section" aria-label="Services VOTIFY">
+  <div class="sectionhead"><h2>Nos services</h2><span class="badge">Une seule plateforme</span></div>
+  <div class="services-grid">
+   <article class="service-card service-fundraising">
+    <div class="service-icon" aria-hidden="true">🤝</div>
+    <div><span class="service-kicker">Collecte de fonds</span><h3>GoFundMe</h3>
+     <p>Lancez une collecte, présentez votre projet et mobilisez des contributions autour de votre initiative.</p>
+    </div>
+    <button class="btn" type="button" onclick="page('gofundme')">Ouvrir GoFundMe</button>
+   </article>
+   <article class="service-card service-ticketing">
+    <div class="service-icon" aria-hidden="true">🎟️</div>
+    <div><span class="service-kicker">Événements et billets</span><h3>Billetterie</h3>
+     <p>Préparez la billetterie de vos événements et gérez la vente de vos billets depuis VOTIFY.</p>
+    </div>
+    <button class="btn" type="button" onclick="page('billetterie')">Ouvrir Billetterie</button>
+   </article>
+  </div>
+  <p class="services-footnote">Sélectionnez les services souhaités lors de la création de votre compte. Les espaces de gestion dédiés seront accessibles selon leur activation.</p>
+ </section>
 
  <section class="partners-section" aria-label="Partenaires de paiement VOTIFY">
   <h2 class="partners-heading">Nos partenaires de paiement</h2>
@@ -314,8 +348,8 @@ header .headerbtn{color:#17345f}
    <div class="card" style="padding:12px;margin:6px 0 13px">
     <label style="display:flex;gap:9px;align-items:center"><input type="checkbox" name="services" value="vote" checked style="width:auto;margin:0"> Vote</label>
     <label style="display:flex;gap:9px;align-items:center"><input type="checkbox" name="services" value="billetterie" style="width:auto;margin:0"> Billetterie</label>
-    <label style="display:flex;gap:9px;align-items:center"><input type="checkbox" name="services" value="gofarming" style="width:auto;margin:0"> GoFarming</label>
-    <p class="small muted">Vous pourrez utiliser un seul compte pour les services sélectionnés. Les modules Billetterie et GoFarming seront activés progressivement.</p>
+    <label style="display:flex;gap:9px;align-items:center"><input type="checkbox" name="services" value="gofundme" style="width:auto;margin:0"> GoFundMe</label>
+    <p class="small muted">Vous pourrez utiliser un seul compte pour les services sélectionnés. Les services Billetterie et GoFundMe seront accessibles selon leur activation.</p>
    </div>
    <label>Langue</label>
    <select name="language"><option value="fr">Français</option><option value="en">English</option></select>
@@ -405,14 +439,6 @@ header .headerbtn{color:#17345f}
  <div id="adminWorkspace" class="hidden">
   <div id="adminStats" class="grid"></div>
   <div class="card">
-   <h3>Gestion des accès à l’espace Vote du Jury</h3>
-   <p class="small muted">Activez ou désactivez individuellement l’accès des organisateurs, y compris ceux dont le compte existe déjà. Cette autorisation est indépendante de la validation du compte organisateur.</p>
-   <button class="btn secondary" onclick="loadAdminJuryAccess()">Actualiser les autorisations</button>
-   <div id="adminJuryAccess" class="tablewrap">Chargement des organisateurs...</div>
-   <h4>Historique des autorisations</h4>
-   <div id="adminJuryAccessAudit" class="tablewrap">Chargement de l’historique...</div>
-  </div>
-  <div class="card">
    <h3>Utilisateurs</h3>
    <button class="btn secondary" onclick="loadAdminUsers()">Charger les utilisateurs</button>
    <div id="adminUsers" class="tablewrap"></div>
@@ -438,6 +464,30 @@ header .headerbtn{color:#17345f}
    <div id="adminVotes" class="tablewrap"></div>
   </div>
  </div>
+</section>
+
+<section id="gofundme" class="hidden">
+ <div class="sectionhead"><h2>GoFundMe — Collectes de fonds</h2><button class="btn secondary" onclick="loadFundraising()">Actualiser</button></div>
+ <p class="muted">Lancez une collecte pour financer un projet ou soutenir une cause.</p>
+ <div class="card"><h3>Créer une collecte</h3><form id="campaignForm">
+  <label>Titre de la collecte</label><input name="title" maxlength="200" required>
+  <label>Description du projet</label><textarea name="description" required></textarea>
+  <div class="formgrid"><div><label>Objectif financier</label><input type="number" name="goalAmount" min="1" step="0.01" required></div><div><label>Devise</label><select name="currency"><option>XOF</option><option>XAF</option><option>GNF</option><option>GHS</option><option>NGN</option><option>USD</option></select></div><div><label>Pays</label><input name="country"></div></div>
+  <button class="btn">Créer ma collecte</button></form></div>
+ <h3>Collectes publiées</h3><div id="campaignList" class="grid">Chargement...</div>
+ <h3>Mes collectes</h3><div id="myCampaignList" class="grid">Connectez-vous pour voir vos collectes.</div>
+</section>
+<section id="billetterie" class="hidden">
+ <div class="sectionhead"><h2>Billetterie — Événements</h2><button class="btn secondary" onclick="loadTicketing()">Actualiser</button></div>
+ <p class="muted">Créez vos événements et définissez les catégories de billets.</p>
+ <div class="card"><h3>Créer un événement</h3><form id="ticketEventForm">
+  <label>Nom de l’événement</label><input name="title" maxlength="200" required>
+  <label>Description</label><textarea name="description" required></textarea>
+  <div class="formgrid"><div><label>Lieu</label><input name="venue" required></div><div><label>Pays</label><input name="country"></div><div><label>Date et heure</label><input type="datetime-local" name="startsAt" required></div></div>
+  <h4>Catégorie de billet</h4><div class="formgrid"><div><label>Nom</label><input name="ticketName" value="Standard" required></div><div><label>Prix</label><input type="number" name="ticketPrice" min="0" step="0.01" required></div><div><label>Devise</label><select name="ticketCurrency"><option>XOF</option><option>XAF</option><option>GNF</option><option>GHS</option><option>NGN</option><option>USD</option></select></div><div><label>Quantité disponible</label><input type="number" name="ticketQuantity" min="1" required></div></div>
+  <button class="btn">Créer l’événement</button></form></div>
+ <h3>Événements publiés</h3><div id="ticketEventList" class="grid">Chargement...</div>
+ <h3>Mes événements</h3><div id="myTicketEventList" class="grid">Connectez-vous pour voir vos événements.</div>
 </section>
 
 </main>
@@ -549,6 +599,8 @@ function page(name){
  if(name==="account")loadAccount();
  if(name==="organizer")loadOrganizer();
  if(name==="admin")loadAdmin();
+ if(name==="gofundme")loadFundraising();
+ if(name==="billetterie")loadTicketing();
 }
 
 function updateHeader(){
@@ -1583,12 +1635,9 @@ async function manageCompetition(id){
      <label><input style="width:auto" type="checkbox" name="public"> Points publics après verrouillage</label><br>
      <button class="btn">Enregistrer</button>
     </form>
-    ${(currentUser?.role==="admin"||currentUser?.can_manage_jury_points)?`
-    <div class="organizer-jury-workspace">
-     <h3>Espace Vote du Jury</h3>
-     <p class="small muted">Saisissez les points du jury pour les candidats de cette compétition.</p>
-     <div id="organizerJuryPoints">Chargement des candidats...</div>
-    </div>`:""}
+    <h3>Points du jury par candidat</h3>
+    <p class="small muted">Seuls les organisateurs autorisés et les administrateurs peuvent consulter et modifier ces points. La valeur saisie remplace l'ancienne valeur.</p>
+    <div id="organizerJuryPoints">Chargement des candidats...</div>
    </div>`;
 
   document.getElementById("categoryForm").addEventListener("submit",async ev=>{
@@ -1836,66 +1885,6 @@ async function loadAdmin(){
  loadAdminUsers();
  loadAdminCompetitions();
  loadAdminOrganizerRequests();
- loadAdminJuryAccess();
-}
-
-async function loadAdminJuryAccess(){
- const box=document.getElementById("adminJuryAccess");
- const auditBox=document.getElementById("adminJuryAccessAudit");
- if(!box)return;
- box.innerHTML="Chargement des organisateurs...";
- try{
-  const r=await api("/api/admin/organizer-jury-access");
-  const organizers=r.organizers||[];
-  if(!organizers.length){
-   box.innerHTML="<p>Aucun compte organisateur enregistré.</p>";
-  }else{
-   box.innerHTML=`<table>
-    <thead><tr><th>Organisateur</th><th>E-mail</th><th>Pays</th><th>Compte</th><th>Accès Vote du Jury</th><th>Action</th></tr></thead>
-    <tbody>${organizers.map(o=>`
-     <tr>
-      <td>${esc(o.full_name)}</td>
-      <td>${esc(o.email)}</td>
-      <td>${esc(o.country||"—")}</td>
-      <td>${esc(o.status||"active")}</td>
-      <td>${o.can_manage_jury_points?'<span class="badge green">Activé</span>':'<span class="badge">Désactivé</span>'}</td>
-      <td><button class="btn ${o.can_manage_jury_points?'red':'green'}" onclick="setOrganizerJuryAccess('${esc(o.id)}',${!o.can_manage_jury_points})">${o.can_manage_jury_points?'Désactiver':'Activer l’accès'}</button></td>
-     </tr>`).join("")}
-    </tbody></table>`;
-  }
- }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
-
- if(auditBox){
-  auditBox.innerHTML="Chargement de l’historique...";
-  try{
-   const a=await api("/api/admin/organizer-jury-access/audit");
-   const history=a.history||[];
-   auditBox.innerHTML=history.length?`<table>
-    <thead><tr><th>Date</th><th>Organisateur</th><th>Modification</th><th>Administrateur</th></tr></thead>
-    <tbody>${history.map(item=>`
-     <tr>
-      <td>${fmtDate(item.changed_at)}</td>
-      <td>${esc(item.organizer_name)}<br><span class="small muted">${esc(item.organizer_email)}</span></td>
-      <td>${item.new_value?'<span class="badge green">Accès activé</span>':'<span class="badge">Accès désactivé</span>'}</td>
-      <td>${esc(item.admin_name||"Administration")}</td>
-     </tr>`).join("")}
-    </tbody></table>`:"<p>Aucune modification enregistrée pour le moment.</p>";
-  }catch(err){auditBox.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
- }
-}
-
-async function setOrganizerJuryAccess(id,enabled){
- const action=enabled?"activer":"désactiver";
- if(!confirm("Confirmer : "+action+" l’accès à l’espace Vote du Jury pour cet organisateur ?"))return;
- try{
-  const r=await api("/api/admin/organizer-jury-access/"+encodeURIComponent(id),{
-   method:"PATCH",body:JSON.stringify({enabled})
-  });
-  message(r.message||"Autorisation mise à jour.");
-  await loadAdminJuryAccess();
-  // Si l’organisateur concerné est l’utilisateur connecté dans une autre session,
-  // son accès sera réévalué par le serveur à la prochaine requête protégée.
- }catch(err){message(err.message,true)}
 }
 
 async function loadAdminUsers(){
@@ -1905,7 +1894,7 @@ async function loadAdminUsers(){
   const r=await api("/api/admin/users");
   const users=Array.isArray(r)?r:(r.users||[]);
   box.innerHTML=`
-   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Statut</th><th>Services</th><th>Modification</th></tr></thead>
+   <table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Statut</th><th>Services</th><th>Points jury</th><th>Modification</th></tr></thead>
    <tbody>
    ${users.map(u=>`
     <tr>
@@ -1914,6 +1903,7 @@ async function loadAdminUsers(){
      <td>${esc(u.role)}</td>
      <td>${esc(u.status || "active")}</td>
      <td>${(u.services||[]).map(service=>esc(service)).join(", ")||"—"}</td>
+     <td><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="jury-permission-${esc(u.id)}" ${u.can_manage_jury_points?"checked":""} style="width:auto;margin:0" ${u.role!=="organizer"?"disabled":""}> Autoriser</label></td>
      <td>
       <select id="role-${esc(u.id)}" ${String(u.id)===String(currentUser.id)?"disabled":""}>
        ${["voter","organizer","jury","admin"].map(role=>`<option value="${role}" ${u.role===role?"selected":""}>${role}</option>`).join("")}
@@ -1940,7 +1930,7 @@ async function updateUser(id){
   try{
     await api("/api/admin/users/"+encodeURIComponent(id),{
       method:"PATCH",
-      body:JSON.stringify({role,status})
+      body:JSON.stringify({role,status,can_manage_jury_points:!!document.getElementById("jury-permission-"+id)?.checked})
     });
 
     message("Membre mis à jour.");
@@ -2117,6 +2107,17 @@ async function init(){
 }
 init();
 
+
+async function loadFundraising(){
+ const pub=document.getElementById("campaignList"),mine=document.getElementById("myCampaignList");
+ try{const r=await api("/api/services/campaigns",{skipAuth:true});pub.innerHTML=(r.campaigns||[]).map(c=>`<article class="card"><h3>${esc(c.title)}</h3><p>${esc(c.description)}</p><p><strong>${money(c.raised_amount,c.currency)}</strong> collectés sur ${money(c.goal_amount,c.currency)}</p><p class="small muted">Initiateur : ${esc(c.owner_name||"")}</p></article>`).join("")||"Aucune collecte publiée pour le moment.";}catch(e){pub.textContent=e.message;}
+ if(token){try{const r=await api("/api/services/campaigns/mine");mine.innerHTML=(r.campaigns||[]).map(c=>`<article class="card"><h3>${esc(c.title)}</h3><p>Statut : ${esc(c.status)} · ${money(c.raised_amount,c.currency)} / ${money(c.goal_amount,c.currency)}</p><button class="btn secondary" onclick="setCampaignStatus(${Number(c.id)},'published')">Publier</button><button class="btn secondary" onclick="setCampaignStatus(${Number(c.id)},'paused')">Mettre en pause</button></article>`).join("")||"Vous n’avez pas encore créé de collecte.";}catch(e){mine.textContent=e.message;}}else mine.textContent="Connectez-vous pour gérer vos collectes.";
+}
+async function setCampaignStatus(id,status){try{await api(`/api/services/campaigns/${id}/status`,{method:"PATCH",body:JSON.stringify({status})});message("Statut de la collecte mis à jour.");loadFundraising();}catch(e){message(e.message,true)}}
+document.getElementById("campaignForm")?.addEventListener("submit",async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));try{await api("/api/services/campaigns",{method:"POST",body:JSON.stringify(d)});message("Collecte créée en brouillon.");e.target.reset();loadFundraising();}catch(err){message(err.message,true)}});
+async function loadTicketing(){const pub=document.getElementById("ticketEventList"),mine=document.getElementById("myTicketEventList");try{const r=await api("/api/services/events",{skipAuth:true});pub.innerHTML=(r.events||[]).map(e=>`<article class="card"><h3>${esc(e.title)}</h3><p>${esc(e.description)}</p><p>📍 ${esc(e.venue)} · ${fmtDate(e.starts_at)}</p><p class="small muted">Organisateur : ${esc(e.owner_name||"")}</p></article>`).join("")||"Aucun événement publié.";}catch(e){pub.textContent=e.message;}if(token){try{const r=await api("/api/services/events/mine");mine.innerHTML=(r.events||[]).map(e=>`<article class="card"><h3>${esc(e.title)}</h3><p>${esc(e.venue)} · ${fmtDate(e.starts_at)}</p><p>Statut : ${esc(e.status)}</p><p>${(e.ticket_types||[]).map(t=>`${esc(t.name)} : ${money(t.price,t.currency)} (${t.quantity_sold}/${t.quantity_total})`).join(" · ")}</p><button class="btn secondary" onclick="setEventStatus(${Number(e.id)},'published')">Publier</button><button class="btn secondary" onclick="setEventStatus(${Number(e.id)},'paused')">Mettre en pause</button></article>`).join("")||"Vous n’avez pas encore créé d’événement.";}catch(e){mine.textContent=e.message;}}else mine.textContent="Connectez-vous pour gérer vos événements.";}
+async function setEventStatus(id,status){try{await api(`/api/services/events/${id}/status`,{method:"PATCH",body:JSON.stringify({status})});message("Statut de l’événement mis à jour.");loadTicketing();}catch(e){message(e.message,true)}}
+document.getElementById("ticketEventForm")?.addEventListener("submit",async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));const payload={title:d.title,description:d.description,venue:d.venue,country:d.country,startsAt:new Date(d.startsAt).toISOString(),ticketTypes:[{name:d.ticketName,price:Number(d.ticketPrice),currency:d.ticketCurrency,quantity:Number(d.ticketQuantity)}]};try{await api("/api/services/events",{method:"POST",body:JSON.stringify(payload)});message("Événement créé en brouillon.");e.target.reset();loadTicketing();}catch(err){message(err.message,true)}});
 </script>
 </body>
 </html>
