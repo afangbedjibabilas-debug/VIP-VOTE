@@ -663,7 +663,7 @@ async function initializeDatabase() {
 
     CREATE TABLE IF NOT EXISTS user_services (
       user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      service VARCHAR(30) NOT NULL CHECK (service IN ('vote','billetterie','gofarming')),
+      service VARCHAR(30) NOT NULL CHECK (service IN ('vote','billetterie','gofundme')),
       enabled BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (user_id, service)
@@ -760,6 +760,22 @@ async function initializeDatabase() {
       ON vote_transactions(status);
   `);
 
+  // Migration du service historique GoFarming vers GoFundMe.
+  // Les comptes existants conservent ainsi leur service sélectionné.
+  await pool.query(`
+    ALTER TABLE user_services DROP CONSTRAINT IF EXISTS user_services_service_check;
+    DELETE FROM user_services old
+    WHERE old.service = 'gofarming'
+      AND EXISTS (
+        SELECT 1 FROM user_services current
+        WHERE current.user_id = old.user_id AND current.service = 'gofundme'
+      );
+    UPDATE user_services SET service = 'gofundme' WHERE service = 'gofarming';
+    ALTER TABLE user_services
+      ADD CONSTRAINT user_services_service_check
+      CHECK (service IN ('vote','billetterie','gofundme'));
+  `);
+
   await pool.query(`
     ALTER TABLE competitions
       ADD COLUMN IF NOT EXISTS vote_price NUMERIC(18,2) NOT NULL DEFAULT 100,
@@ -814,18 +830,53 @@ async function initializeDatabase() {
     );
   `);
 
-  // Journal d'audit dédié aux autorisations d'accès à l'espace Vote du Jury.
+  // Modules autonomes GoFundMe et Billetterie : aucune table de vote n'est modifiée.
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS organizer_jury_permission_audit (
-      id BIGSERIAL PRIMARY KEY,
-      organizer_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      admin_id BIGINT NOT NULL REFERENCES users(id),
-      previous_value BOOLEAN NOT NULL,
-      new_value BOOLEAN NOT NULL,
-      changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    CREATE TABLE IF NOT EXISTS fundraising_campaigns (
+      id BIGSERIAL PRIMARY KEY, owner_id BIGINT NOT NULL REFERENCES users(id),
+      owner_role VARCHAR(20) NOT NULL, title VARCHAR(200) NOT NULL,
+      description TEXT NOT NULL, goal_amount NUMERIC(18,2) NOT NULL CHECK (goal_amount > 0),
+      currency VARCHAR(10) NOT NULL DEFAULT 'XOF', country VARCHAR(100),
+      cover_image TEXT, status VARCHAR(20) NOT NULL DEFAULT 'draft'
+        CHECK (status IN ('draft','published','paused','closed')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    CREATE INDEX IF NOT EXISTS idx_organizer_jury_permission_audit
-      ON organizer_jury_permission_audit(organizer_id, changed_at DESC);
+    CREATE TABLE IF NOT EXISTS fundraising_contributions (
+      id BIGSERIAL PRIMARY KEY, campaign_id BIGINT NOT NULL REFERENCES fundraising_campaigns(id) ON DELETE CASCADE,
+      contributor_id BIGINT REFERENCES users(id), contributor_name VARCHAR(120) NOT NULL,
+      contributor_email VARCHAR(254), amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+      currency VARCHAR(10) NOT NULL, payment_provider VARCHAR(20), provider_reference VARCHAR(255),
+      status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','failed','refunded')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), confirmed_at TIMESTAMPTZ
+    );
+    CREATE TABLE IF NOT EXISTS ticket_events (
+      id BIGSERIAL PRIMARY KEY, owner_id BIGINT NOT NULL REFERENCES users(id), owner_role VARCHAR(20) NOT NULL,
+      title VARCHAR(200) NOT NULL, description TEXT NOT NULL, venue VARCHAR(200) NOT NULL,
+      country VARCHAR(100), starts_at TIMESTAMPTZ NOT NULL, cover_image TEXT,
+      status VARCHAR(20) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published','paused','closed')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS ticket_types (
+      id BIGSERIAL PRIMARY KEY, event_id BIGINT NOT NULL REFERENCES ticket_events(id) ON DELETE CASCADE,
+      name VARCHAR(100) NOT NULL, price NUMERIC(18,2) NOT NULL CHECK (price >= 0),
+      currency VARCHAR(10) NOT NULL DEFAULT 'XOF', quantity_total INTEGER NOT NULL CHECK (quantity_total > 0),
+      quantity_sold INTEGER NOT NULL DEFAULT 0 CHECK (quantity_sold >= 0),
+      CHECK (quantity_sold <= quantity_total)
+    );
+    CREATE TABLE IF NOT EXISTS ticket_orders (
+      id BIGSERIAL PRIMARY KEY, event_id BIGINT NOT NULL REFERENCES ticket_events(id),
+      ticket_type_id BIGINT NOT NULL REFERENCES ticket_types(id), buyer_id BIGINT REFERENCES users(id),
+      buyer_name VARCHAR(120) NOT NULL, buyer_email VARCHAR(254) NOT NULL, quantity INTEGER NOT NULL CHECK (quantity > 0),
+      amount NUMERIC(18,2) NOT NULL CHECK (amount >= 0), currency VARCHAR(10) NOT NULL,
+      payment_provider VARCHAR(20), provider_reference VARCHAR(255),
+      status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','failed','refunded')),
+      ticket_code VARCHAR(80) UNIQUE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), confirmed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_campaign_owner ON fundraising_campaigns(owner_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_campaign_status ON fundraising_campaigns(status);
+    CREATE INDEX IF NOT EXISTS idx_contrib_campaign ON fundraising_contributions(campaign_id, status);
+    CREATE INDEX IF NOT EXISTS idx_ticket_event_owner ON ticket_events(owner_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ticket_orders_event ON ticket_orders(event_id, status);
   `);
 
   // La colonne est maintenant présente : on peut créer son index.
@@ -946,6 +997,41 @@ async function getCandidate(candidateId) {
   return result.rows[0] || null;
 }
 
+// API GoFundMe et Billetterie — accès et données isolés des votes.
+function canManageOwned(req, ownerId) {
+  return req.user.role === 'admin' || String(req.user.id) === String(ownerId);
+}
+app.get('/api/services/campaigns', asyncHandler(async (req,res) => {
+  const result = await pool.query(`SELECT c.*, u.full_name AS owner_name,
+    COALESCE((SELECT SUM(amount) FROM fundraising_contributions fc WHERE fc.campaign_id=c.id AND fc.status='confirmed'),0) AS raised_amount
+    FROM fundraising_campaigns c JOIN users u ON u.id=c.owner_id
+    WHERE c.status='published' ORDER BY c.created_at DESC`);
+  res.json({campaigns:result.rows});
+}));
+app.post('/api/services/campaigns', authenticate, asyncHandler(async (req,res) => {
+  const {title,description,goalAmount,currency='XOF',country,coverImage}=req.body;
+  const goal=Number(goalAmount);
+  if(!clean(title)||clean(title).length>200||!clean(description)||!Number.isFinite(goal)||goal<=0||!/^[A-Z]{3,5}$/.test(String(currency).toUpperCase())) return res.status(400).json({error:'Informations de collecte invalides.'});
+  const r=await pool.query(`INSERT INTO fundraising_campaigns(owner_id,owner_role,title,description,goal_amount,currency,country,cover_image) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,[req.user.id,req.user.role,clean(title),clean(description),goal,String(currency).toUpperCase(),clean(country)||null,clean(coverImage)||null]);
+  res.status(201).json({campaign:r.rows[0]});
+}));
+app.get('/api/services/campaigns/mine', authenticate, asyncHandler(async(req,res)=>{
+ const r=await pool.query(`SELECT c.*,COALESCE((SELECT SUM(amount) FROM fundraising_contributions fc WHERE fc.campaign_id=c.id AND fc.status='confirmed'),0) AS raised_amount FROM fundraising_campaigns c WHERE c.owner_id=$1 OR $2='admin' ORDER BY c.created_at DESC`,[req.user.id,req.user.role]);res.json({campaigns:r.rows});
+}));
+app.patch('/api/services/campaigns/:id/status', authenticate, asyncHandler(async(req,res)=>{
+ if(!validId(req.params.id)||!['draft','published','paused','closed'].includes(req.body.status)) return res.status(400).json({error:'Statut invalide.'});
+ const r=await pool.query(`UPDATE fundraising_campaigns SET status=$1,updated_at=NOW() WHERE id=$2 AND (owner_id=$3 OR $4='admin') RETURNING *`,[req.body.status,req.params.id,req.user.id,req.user.role]);if(!r.rows.length)return res.status(404).json({error:'Collecte introuvable ou accès refusé.'});res.json({campaign:r.rows[0]});
+}));
+app.get('/api/services/events', asyncHandler(async(req,res)=>{const r=await pool.query(`SELECT e.*,u.full_name AS owner_name FROM ticket_events e JOIN users u ON u.id=e.owner_id WHERE e.status='published' ORDER BY e.starts_at`);res.json({events:r.rows});}));
+app.post('/api/services/events', authenticate, asyncHandler(async(req,res)=>{
+ const {title,description,venue,country,startsAt,coverImage,ticketTypes}=req.body;
+ if(!clean(title)||!clean(description)||!clean(venue)||!startsAt||!Number.isFinite(Date.parse(startsAt))||!Array.isArray(ticketTypes)||!ticketTypes.length||ticketTypes.length>20)return res.status(400).json({error:'Informations de l’événement ou catégories de billets invalides.'});
+ for(const t of ticketTypes){if(!clean(t.name)||!Number.isFinite(Number(t.price))||Number(t.price)<0||!Number.isInteger(Number(t.quantity))||Number(t.quantity)<1)return res.status(400).json({error:'Chaque billet doit avoir un nom, un prix et une quantité valides.'});}
+ const client=await pool.connect();try{await client.query('BEGIN');const e=await client.query(`INSERT INTO ticket_events(owner_id,owner_role,title,description,venue,country,starts_at,cover_image) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,[req.user.id,req.user.role,clean(title),clean(description),clean(venue),clean(country)||null,startsAt,clean(coverImage)||null]);for(const t of ticketTypes)await client.query(`INSERT INTO ticket_types(event_id,name,price,currency,quantity_total) VALUES($1,$2,$3,$4,$5)`,[e.rows[0].id,clean(t.name),Number(t.price),String(t.currency||'XOF').toUpperCase(),Number(t.quantity)]);await client.query('COMMIT');res.status(201).json({event:e.rows[0]});}catch(err){await client.query('ROLLBACK');throw err;}finally{client.release();}
+}));
+app.get('/api/services/events/mine', authenticate, asyncHandler(async(req,res)=>{const r=await pool.query(`SELECT e.*,COALESCE(json_agg(json_build_object('id',t.id,'name',t.name,'price',t.price,'currency',t.currency,'quantity_total',t.quantity_total,'quantity_sold',t.quantity_sold)) FILTER(WHERE t.id IS NOT NULL),'[]') AS ticket_types FROM ticket_events e LEFT JOIN ticket_types t ON t.event_id=e.id WHERE e.owner_id=$1 OR $2='admin' GROUP BY e.id ORDER BY e.created_at DESC`,[req.user.id,req.user.role]);res.json({events:r.rows});}));
+app.patch('/api/services/events/:id/status', authenticate, asyncHandler(async(req,res)=>{if(!validId(req.params.id)||!['draft','published','paused','closed'].includes(req.body.status))return res.status(400).json({error:'Statut invalide.'});const r=await pool.query(`UPDATE ticket_events SET status=$1,updated_at=NOW() WHERE id=$2 AND (owner_id=$3 OR $4='admin') RETURNING *`,[req.body.status,req.params.id,req.user.id,req.user.role]);if(!r.rows.length)return res.status(404).json({error:'Événement introuvable ou accès refusé.'});res.json({event:r.rows[0]});}));
+
 // SANTÉ
 app.get('/api/health', asyncHandler(async (req, res) => {
   await pool.query('SELECT 1');
@@ -960,7 +1046,7 @@ app.get('/api/health', asyncHandler(async (req, res) => {
 app.post('/api/auth/register', authLimiter,
   asyncHandler(async (req, res) => {
     const { fullName, email, password,
-  country, language, termsAccepted } = req.body;
+  country, language, termsAccepted, services } = req.body;
     if (
   termsAccepted !== true &&
   termsAccepted !== 'on' &&
@@ -991,7 +1077,7 @@ app.post('/api/auth/register', authLimiter,
       return res.status(400).json({ error: 'Email invalide' });
     }
 
-    const allowedServices = ['vote', 'billetterie', 'gofarming'];
+    const allowedServices = ['vote', 'billetterie', 'gofundme'];
     const selectedServices = Array.isArray(services)
       ? [...new Set(services.map(value => String(value)))]
           .filter(value => allowedServices.includes(value))
@@ -2370,96 +2456,6 @@ app.patch('/api/admin/organizer-requests/:id', authenticate, allowRoles('admin')
   })
 );
 
-// GESTION DÉDIÉE DES ACCÈS À L'ESPACE VOTE DU JURY
-// La liste inclut tous les comptes organisateurs déjà existants, anciens et nouveaux.
-app.get('/api/admin/organizer-jury-access', authenticate, allowRoles('admin'),
-  asyncHandler(async (req, res) => {
-    const result = await pool.query(`
-      SELECT id, full_name, email, country, status, created_at,
-             can_manage_jury_points
-      FROM users
-      WHERE role = 'organizer'
-      ORDER BY full_name ASC, created_at DESC
-    `);
-    res.json({ organizers: result.rows });
-  })
-);
-
-app.patch('/api/admin/organizer-jury-access/:id', authenticate, allowRoles('admin'),
-  asyncHandler(async (req, res) => {
-    if (!validId(req.params.id)) {
-      return res.status(400).json({ error: 'Identifiant organisateur invalide.' });
-    }
-    const enabled = req.body?.enabled;
-    if (typeof enabled !== 'boolean') {
-      return res.status(400).json({ error: 'Indiquez une autorisation activée ou désactivée.' });
-    }
-
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const current = await client.query(`
-        SELECT id, full_name, email, can_manage_jury_points
-        FROM users
-        WHERE id = $1 AND role = 'organizer'
-        FOR UPDATE
-      `, [req.params.id]);
-
-      if (!current.rows.length) {
-        await client.query('ROLLBACK');
-        return res.status(404).json({ error: 'Organisateur introuvable.' });
-      }
-
-      const organizer = current.rows[0];
-      const previous = Boolean(organizer.can_manage_jury_points);
-      const updated = await client.query(`
-        UPDATE users
-        SET can_manage_jury_points = $1, updated_at = NOW()
-        WHERE id = $2 AND role = 'organizer'
-        RETURNING id, full_name, email, can_manage_jury_points
-      `, [enabled, req.params.id]);
-
-      if (previous !== enabled) {
-        await client.query(`
-          INSERT INTO organizer_jury_permission_audit
-            (organizer_id, admin_id, previous_value, new_value)
-          VALUES ($1, $2, $3, $4)
-        `, [req.params.id, req.user.id, previous, enabled]);
-      }
-
-      await client.query('COMMIT');
-      res.json({
-        message: enabled
-          ? 'Accès à l’espace Vote du Jury activé.'
-          : 'Accès à l’espace Vote du Jury désactivé.',
-        organizer: updated.rows[0]
-      });
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
-  })
-);
-
-// HISTORIQUE DES MODIFICATIONS DES AUTORISATIONS JURY
-app.get('/api/admin/organizer-jury-access/audit', authenticate, allowRoles('admin'),
-  asyncHandler(async (req, res) => {
-    const result = await pool.query(`
-      SELECT a.id, a.previous_value, a.new_value, a.changed_at,
-             u.full_name AS organizer_name, u.email AS organizer_email,
-             admin.full_name AS admin_name
-      FROM organizer_jury_permission_audit a
-      JOIN users u ON u.id = a.organizer_id
-      JOIN users admin ON admin.id = a.admin_id
-      ORDER BY a.changed_at DESC
-      LIMIT 300
-    `);
-    res.json({ history: result.rows });
-  })
-);
-
 // LISTE DES UTILISATEURS
 app.get('/api/admin/users', authenticate, allowRoles('admin'),
   asyncHandler(async (req, res) => {
@@ -2481,6 +2477,11 @@ app.patch('/api/admin/users/:id', authenticate, allowRoles('admin'),
     const statuses = ['active', 'suspended', 'banned'];
     const role = req.body.role;
     const status = req.body.status;
+    const canManageJuryPoints = req.body.can_manage_jury_points;
+
+    if (canManageJuryPoints !== undefined && typeof canManageJuryPoints !== 'boolean') {
+      return res.status(400).json({ error: 'Permission jury invalide.' });
+    }
 
     if ((role !== undefined && !roles.includes(role)) ||
         (status !== undefined && !statuses.includes(status))) {
@@ -2498,10 +2499,13 @@ app.patch('/api/admin/users/:id', authenticate, allowRoles('admin'),
       UPDATE users SET
         role = COALESCE($1, role),
         status = COALESCE($2, status),
+        can_manage_jury_points = COALESCE($3, can_manage_jury_points),
         updated_at = NOW()
-      WHERE id = $3
+      WHERE id = $4
       RETURNING id, full_name, email, role, country, status, can_manage_jury_points
-    `, [role || null, status || null, req.params.id]);
+    `, [role || null, status || null,
+        canManageJuryPoints === undefined ? null : canManageJuryPoints,
+        req.params.id]);
 
     if (!result.rows.length) {
       return res.status(404).json({ error: 'Utilisateur introuvable' });
