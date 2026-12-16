@@ -330,6 +330,42 @@ app.get('/api/payments/gnf-quote', asyncHandler(async (req, res) => {
     rate: quote.rate, rate_date: quote.date, source: quote.source, currency: 'GNF' });
 }));
 
+// SEBPAY : vérification de signature et contrôle du statut via l'API officielle.
+function verifySebpaySignature(rawBody, header, secret) {
+  if (!rawBody || !header || !secret) return false;
+  const parts = Object.fromEntries(String(header).split(',').map(part => {
+    const index = part.indexOf('=');
+    return index > 0 ? [part.slice(0, index).trim(), part.slice(index + 1).trim()] : ['', ''];
+  }).filter(([key, value]) => key && value));
+  const timestamp = parts.t;
+  const signature = parts.v1;
+  if (!/^\d+$/.test(timestamp || '') || !/^[a-f0-9]{64}$/i.test(signature || '')) return false;
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
+  const expected = crypto.createHmac('sha256', secret)
+    .update(`${timestamp}.${rawBody}`).digest('hex');
+  const receivedBuffer = Buffer.from(signature, 'hex');
+  const expectedBuffer = Buffer.from(expected, 'hex');
+  return receivedBuffer.length === expectedBuffer.length &&
+    crypto.timingSafeEqual(receivedBuffer, expectedBuffer);
+}
+
+async function getSebpayCheckoutSession(identifier) {
+  const publicKey = process.env.SEBPAY_PUBLIC_KEY;
+  const secretKey = process.env.SEBPAY_SECRET_KEY;
+  if (!publicKey || !secretKey) throw new Error('Clés SebPay manquantes');
+  const baseUrl = (process.env.SEBPAY_BASE_URL || 'https://newapi.sebpay.bj/api/v1').replace(/\/+$/, '');
+  const response = await fetch(`${baseUrl}/checkout/sessions/${encodeURIComponent(String(identifier))}`, {
+    method: 'GET',
+    headers: { 'X-Public-Key': publicKey, 'X-Secret-Key': secretKey, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000)
+  });
+  const raw = await response.text();
+  let payload = {};
+  try { payload = raw ? JSON.parse(raw) : {}; } catch (_) { throw new Error('Réponse SebPay illisible'); }
+  if (!response.ok) throw new Error(`Vérification SebPay impossible (HTTP ${response.status})`);
+  return payload.data || payload;
+}
+
 app.post('/api/webhooks/monerails', asyncHandler(async (req, res) => {
   const secret = process.env.MONERAILS_WEBHOOK_SECRET;
   if (!secret) return res.status(503).json({ error: 'Webhook Monerails non configuré.' });
@@ -389,6 +425,95 @@ app.post('/api/webhooks/monerails', asyncHandler(async (req, res) => {
       [vote.id, String(collection.id)]);
     await client.query('COMMIT');
     return res.status(200).json({ received: true, failed: true, vote_id: vote.id });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally { client.release(); }
+}));
+
+// WEBHOOK SEBPAY : signature HMAC puis vérification du checkout auprès de SebPay.
+app.post('/api/webhooks/sebpay', asyncHandler(async (req, res) => {
+  const webhookSecret = process.env.SEBPAY_WEBHOOK_SECRET;
+  if (!webhookSecret) return res.status(503).json({ error: 'Webhook SebPay non configuré.' });
+  const signature = req.get('X-SebPay-Webhook-Signature') || '';
+  if (!verifySebpaySignature(req.rawBody, signature, webhookSecret)) {
+    return res.status(401).json({ error: 'Signature SebPay invalide ou expirée.' });
+  }
+
+  const event = req.body || {};
+  const eventId = String(event.event_id || '');
+  const externalReference = String(event.external_reference || '');
+  const transactionId = String(event.transaction_id || '');
+  if (!eventId || (!externalReference && !transactionId)) {
+    return res.status(400).json({ error: 'Notification SebPay incomplète.' });
+  }
+
+  const found = await pool.query(`
+    SELECT id FROM vote_transactions
+    WHERE payment_provider='SEBPAY'
+      AND (provider_reference=$1 OR provider_transaction_id=$2)
+    ORDER BY created_at DESC LIMIT 1
+  `, [externalReference || '__none__', transactionId || '__none__']);
+  if (!found.rows.length) return res.status(503).json({ error: 'Vote SebPay introuvable, nouvelle tentative requise.' });
+
+  // Ne jamais se fier au seul statut du webhook : interroger le checkout chez SebPay.
+  const sessionLookup = externalReference || transactionId;
+  const session = await getSebpayCheckoutSession(sessionLookup);
+  const transactionStatus = String(session.transaction_status || session.status || '').toLowerCase();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const voteResult = await client.query(`
+      SELECT id, quantity, amount, currency, status, provider_reference
+      FROM vote_transactions WHERE id=$1 FOR UPDATE
+    `, [found.rows[0].id]);
+    if (!voteResult.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(503).json({ error: 'Vote SebPay introuvable.' });
+    }
+    const vote = voteResult.rows[0];
+    const eventInsert = await client.query(`
+      INSERT INTO sebpay_webhook_events (event_id, received_at)
+      VALUES ($1, NOW()) ON CONFLICT (event_id) DO NOTHING RETURNING event_id
+    `, [eventId]);
+    if (!eventInsert.rows.length) {
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, duplicate_event: true });
+    }
+    if (vote.status === 'confirmed') {
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, already_confirmed: true, vote_id: vote.id });
+    }
+    if (vote.status !== 'pending') {
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, ignored: true, vote_id: vote.id });
+    }
+
+    if (transactionStatus === 'approved') {
+      const paidAmount = Number(session.amount ?? event.amount);
+      const paidCurrency = String(session.currency || event.currency || '').toUpperCase();
+      if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - Number(vote.amount)) > 0.001 ||
+          paidCurrency !== String(vote.currency).toUpperCase()) {
+        await client.query('ROLLBACK');
+        console.error('Montant/devise SebPay non conforme', { voteId: vote.id, paidAmount, paidCurrency });
+        return res.status(400).json({ error: 'Montant ou devise SebPay non conforme.' });
+      }
+      await client.query(`
+        UPDATE vote_transactions SET status='confirmed', confirmed_at=COALESCE(confirmed_at,NOW()),
+          provider_transaction_id=COALESCE(NULLIF($2,''),provider_transaction_id),
+          charged_amount=$3, charged_currency=$4, net_amount=$3
+        WHERE id=$1 AND status='pending'
+      `, [vote.id, transactionId, paidAmount, paidCurrency]);
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, confirmed: true, vote_id: vote.id, quantity: vote.quantity });
+    }
+    if (transactionStatus === 'rejected') {
+      await client.query(`UPDATE vote_transactions SET status='failed', provider_transaction_id=COALESCE(NULLIF($2,''),provider_transaction_id) WHERE id=$1 AND status='pending'`, [vote.id, transactionId]);
+      await client.query('COMMIT');
+      return res.status(200).json({ received: true, failed: true, vote_id: vote.id });
+    }
+    await client.query('COMMIT');
+    return res.status(200).json({ received: true, pending: true, vote_id: vote.id });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -811,6 +936,11 @@ async function initializeDatabase() {
   ADD COLUMN IF NOT EXISTS fx_rate NUMERIC(24,10),
   ADD COLUMN IF NOT EXISTS fx_rate_source VARCHAR(80),
   ADD COLUMN IF NOT EXISTS fx_rate_at TIMESTAMPTZ;
+
+    CREATE TABLE IF NOT EXISTS sebpay_webhook_events (
+      event_id VARCHAR(255) PRIMARY KEY,
+      received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
 
     ALTER TABLE jury_scores
       ADD COLUMN IF NOT EXISTS phase VARCHAR(10) NOT NULL DEFAULT 'after',
@@ -2079,7 +2209,7 @@ app.post('/api/votes/prepare', optionalAuthenticate,
       return res.status(400).json({ error: 'Montant ou devise de la compétition invalide' });
     }
 
-    // La Guinée utilise Monerails uniquement. Les autres pays gardent le flux SASPAY existant.
+    // Guinée : Monerails. Niger, Centrafrique, Tchad, Mauritanie et Mali : SebPay.
     if (paymentCountry === 'GN') {
       if (currency !== 'XOF') return res.status(400).json({ error: 'Les compétitions destinées à la Guinée doivent être tarifées en FCFA (XOF).' });
       const normalizedPhone = phone.replace(/\D/g, '');
@@ -2171,6 +2301,79 @@ app.post('/api/votes/prepare', optionalAuthenticate,
           console.error('Monerails collection transport error:', error.message);
         }
         return res.status(502).json({ error: 'Impossible de démarrer le paiement Monerails.' });
+      }
+    }
+
+    const sebpayCountries = new Set(['NE', 'CF', 'TD', 'MR', 'ML']);
+    if (sebpayCountries.has(paymentCountry)) {
+      const publicKey = process.env.SEBPAY_PUBLIC_KEY;
+      const secretKey = process.env.SEBPAY_SECRET_KEY;
+      const redirectUrl = process.env.VOTIFY_RETURN_URL;
+      if (!publicKey || !secretKey || !process.env.SEBPAY_WEBHOOK_SECRET) {
+        return res.status(503).json({ error: 'Configuration SebPay incomplète.' });
+      }
+      if (!redirectUrl || !/^https:\/\//i.test(redirectUrl)) {
+        return res.status(503).json({ error: 'VOTIFY_RETURN_URL doit être configurée en HTTPS pour SebPay.' });
+      }
+      const inserted = await pool.query(`
+        INSERT INTO vote_transactions
+          (voter_id,voter_name,voter_email,candidate_id,competition_id,quantity,amount,currency,payment_provider,status,payment_country)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'SEBPAY','pending',$9)
+        RETURNING id,candidate_id,competition_id,quantity,amount,currency,voter_name,voter_email,status
+      `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId, candidate.competition_id,
+        quantity, amount, currency, paymentCountry]);
+      const vote = inserted.rows[0];
+      const externalReference = `votify_vote_${vote.id}`;
+      const baseUrl = (process.env.SEBPAY_BASE_URL || 'https://newapi.sebpay.bj/api/v1').replace(/\/+$/, '');
+      try {
+        const paymentResponse = await fetch(`${baseUrl}/checkout/sessions`, {
+          method: 'POST',
+          headers: {
+            'X-Public-Key': publicKey,
+            'X-Secret-Key': secretKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json'
+          },
+          body: JSON.stringify({
+            amount,
+            currency,
+            redirect_url: redirectUrl,
+            external_reference: externalReference,
+            description: `Vote VOTIFY - ${quantity} voix`,
+            customer_name: voterName,
+            customer_email: voterEmail,
+            ...(phone ? { customer_phone: phone } : {}),
+            metadata: {
+              vote_id: String(vote.id),
+              candidate_id: String(candidateId),
+              competition_id: String(candidate.competition_id),
+              payment_country: paymentCountry
+            }
+          }),
+          signal: AbortSignal.timeout(20000)
+        });
+        const responseText = await paymentResponse.text();
+        let payload = {};
+        try { payload = responseText ? JSON.parse(responseText) : {}; }
+        catch (_) { payload = { raw_response: responseText.slice(0, 1000) }; }
+        const session = payload.data || payload;
+        const checkoutUrl = session.checkout_url;
+        const sessionId = session.id || session.session_id || externalReference;
+        if (!paymentResponse.ok || !checkoutUrl || !/^https:\/\//i.test(checkoutUrl)) {
+          const detail = session.message || session.error || payload.message || `HTTP ${paymentResponse.status}`;
+          throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+        }
+        await pool.query(`UPDATE vote_transactions SET provider_reference=$1 WHERE id=$2 AND status='pending'`,
+          [externalReference, vote.id]);
+        return res.status(201).json({
+          message: 'Paiement SebPay préparé. Continuez sur la page sécurisée.',
+          provider: 'SEBPAY', vote, checkout_url: checkoutUrl,
+          checkout_session_id: sessionId, external_reference: externalReference
+        });
+      } catch (error) {
+        await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
+        console.error('SebPay checkout error:', error.message);
+        return res.status(502).json({ error: 'Impossible de démarrer le paiement SebPay.' });
       }
     }
 
