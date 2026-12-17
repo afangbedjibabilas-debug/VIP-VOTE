@@ -460,6 +460,12 @@ header .headerbtn{color:#17345f}
  <div id="adminOrganizerRequests" class="tablewrap"></div>
   </div>
   <div class="card">
+   <h3>Soldes disponibles des organisateurs</h3>
+   <p class="small muted">Vue administrateur des revenus confirmés, de la commission VOTIFY de 20 %, de la part organisateur de 80 % et du solde disponible après prise en compte des retraits en attente et approuvés.</p>
+   <button class="btn secondary" onclick="loadAdminOrganizerBalances()">Actualiser les soldes</button>
+   <div id="adminOrganizerBalances" class="tablewrap">Chargement...</div>
+  </div>
+  <div class="card">
    <h3>Demandes de retrait des organisateurs</h3>
    <button class="btn secondary" onclick="loadAdminWithdrawals()">Actualiser les demandes de retrait</button>
    <div id="adminWithdrawals" class="tablewrap"></div>
@@ -1336,6 +1342,27 @@ async function loadOrganizerWithdrawals(){
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
 }
 
+async function loadAdminOrganizerBalances(){
+ const box=document.getElementById("adminOrganizerBalances");
+ if(!box)return;
+ box.textContent="Chargement des soldes...";
+ try{
+  const r=await api("/api/admin/organizer-balances");
+  const rows=Array.isArray(r.organizers)?r.organizers:[];
+  box.innerHTML=rows.length?`<table><thead><tr>
+   <th>Organisateur</th><th>Pays</th><th>Devise</th><th>Revenus confirmés</th>
+   <th>Commission VOTIFY (20 %)</th><th>Part organisateur (80 %)</th>
+   <th>Retraits en attente</th><th>Retraits approuvés</th><th>Solde disponible</th>
+  </tr></thead><tbody>${rows.map(o=>`<tr>
+   <td><strong>${esc(o.organizer_name||"Organisateur")}</strong><br><span class="muted">${esc(o.organizer_email||"")}</span></td>
+   <td>${esc(o.country||"—")}</td><td>${esc(o.currency||"XOF")}</td>
+   <td>${money(o.gross_amount,o.currency)}</td><td>${money(o.platform_commission,o.currency)}</td>
+   <td>${money(o.organizer_share,o.currency)}</td><td>${money(o.pending_withdrawals,o.currency)}</td>
+   <td>${money(o.approved_withdrawals,o.currency)}</td><td><strong>${money(o.available_amount,o.currency)}</strong></td>
+  </tr>`).join("")}</tbody></table>`:"<p>Aucun organisateur trouvé.</p>";
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
+}
+
 async function loadAdminWithdrawals(){
  const box=document.getElementById("adminWithdrawals");if(!box)return;box.innerHTML="Chargement...";
  try{
@@ -1867,6 +1894,7 @@ async function loadAdmin(){
  workspace.classList.remove("hidden");
  juryCard?.classList.remove("hidden");
  loadAdminWithdrawals();
+ loadAdminOrganizerBalances();
  try{
   const r=await api("/api/admin/overview");
   const statLabels = {
