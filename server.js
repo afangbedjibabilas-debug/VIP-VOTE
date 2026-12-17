@@ -1760,6 +1760,49 @@ app.get('/api/organizer/dashboard', authenticate,
   })
 );
 
+// ADMIN : vue consolidée des soldes organisateurs (même calcul que leur tableau de bord).
+// Cette route est en lecture seule et ne modifie aucune transaction ni logique de vote.
+app.get('/api/admin/organizer-balances', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      WITH organizer_revenue AS (
+        SELECT c.organizer_id, UPPER(c.currency) AS currency,
+          COUNT(v.id) FILTER (WHERE v.status='confirmed')::int AS confirmed_transactions,
+          COALESCE(SUM(v.quantity) FILTER (WHERE v.status='confirmed'),0)::bigint AS total_votes,
+          COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)::numeric(18,2) AS gross_amount,
+          COALESCE(SUM(v.amount) FILTER (WHERE v.status='pending'),0)::numeric(18,2) AS pending_gross_amount
+        FROM competitions c
+        LEFT JOIN vote_transactions v ON v.competition_id=c.id
+        GROUP BY c.organizer_id, UPPER(c.currency)
+      ), withdrawal_totals AS (
+        SELECT organizer_id, UPPER(currency) AS currency,
+          COALESCE(SUM(amount) FILTER (WHERE status='pending'),0)::numeric(18,2) AS pending_withdrawals,
+          COALESCE(SUM(amount) FILTER (WHERE status='approved'),0)::numeric(18,2) AS approved_withdrawals
+        FROM organizer_withdrawals
+        GROUP BY organizer_id, UPPER(currency)
+      )
+      SELECT u.id AS organizer_id, u.full_name AS organizer_name, u.email AS organizer_email,
+        u.country, COALESCE(r.currency, w.currency, 'XOF') AS currency,
+        COALESCE(r.confirmed_transactions,0)::int AS confirmed_transactions,
+        COALESCE(r.total_votes,0)::bigint AS total_votes,
+        COALESCE(r.gross_amount,0)::numeric(18,2) AS gross_amount,
+        ROUND(COALESCE(r.gross_amount,0)*0.20,2)::numeric(18,2) AS platform_commission,
+        ROUND(COALESCE(r.gross_amount,0)*0.80,2)::numeric(18,2) AS organizer_share,
+        COALESCE(w.pending_withdrawals,0)::numeric(18,2) AS pending_withdrawals,
+        COALESCE(w.approved_withdrawals,0)::numeric(18,2) AS approved_withdrawals,
+        GREATEST(ROUND(COALESCE(r.gross_amount,0)*0.80,2)
+          - COALESCE(w.pending_withdrawals,0) - COALESCE(w.approved_withdrawals,0),0)::numeric(18,2) AS available_amount,
+        ROUND(COALESCE(r.pending_gross_amount,0)*0.80,2)::numeric(18,2) AS pending_organizer_share
+      FROM users u
+      LEFT JOIN organizer_revenue r ON r.organizer_id=u.id
+      LEFT JOIN withdrawal_totals w ON w.organizer_id=u.id AND (r.currency IS NULL OR w.currency=r.currency)
+      WHERE u.role='organizer'
+      ORDER BY u.full_name, currency
+    `);
+    res.json({ organizers: result.rows });
+  })
+);
+
 // RETRAITS ORGANISATEUR : minimum 3 000, validation obligatoire par l'administration
 app.get('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
   asyncHandler(async (req, res) => {
