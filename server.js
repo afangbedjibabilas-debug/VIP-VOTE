@@ -1908,7 +1908,11 @@ app.get('/api/admin/organizer-dashboard-adjustments', authenticate, allowRoles('
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
       WITH currencies AS (
-        SELECT organizer_id, UPPER(currency) AS currency FROM competitions
+        SELECT cp.organizer_id, UPPER(v.currency) AS currency
+        FROM competitions cp
+        JOIN categories cat ON cat.competition_id = cp.id
+        JOIN candidates ca ON ca.category_id = cat.id
+        JOIN vote_transactions v ON v.candidate_id = ca.id
         UNION
         SELECT organizer_id, UPPER(currency) AS currency FROM organizer_withdrawals
         UNION
