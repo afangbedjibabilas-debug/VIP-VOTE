@@ -465,6 +465,14 @@ header .headerbtn{color:#17345f}
    <button class="btn secondary" onclick="loadAdminOrganizerBalances()">Actualiser les soldes</button>
    <div id="adminOrganizerBalances" class="tablewrap">Chargement...</div>
   </div>
+  <div class="card" id="adminOrganizerAdjustmentCard">
+   <h3>Modifier les chiffres du tableau de bord organisateur</h3>
+   <p class="small muted">Les montants saisis remplacent uniquement les chiffres affichés dans le tableau de bord. Les votes, paiements, commissions et demandes de retrait réels ne sont jamais modifiés. Laissez un champ vide pour revenir au calcul automatique. Chaque changement est historisé.</p>
+   <div id="adminOrganizerAdjustmentEditor" class="tablewrap">Chargement des organisateurs...</div>
+   <h4>Historique des modifications</h4>
+   <button class="btn secondary" type="button" onclick="loadAdminOrganizerAdjustmentHistory()">Actualiser l’historique</button>
+   <div id="adminOrganizerAdjustmentHistory" class="tablewrap"></div>
+  </div>
   <div class="card">
    <h3>Demandes de retrait des organisateurs</h3>
    <button class="btn secondary" onclick="loadAdminWithdrawals()">Actualiser les demandes de retrait</button>
@@ -1087,32 +1095,8 @@ async function submitVote(candidateId, price, currency){
       ? `<div class="notice"><strong>1. Composez le code USSD suivant sur votre téléphone pour obtenir votre code de paiement :</strong><p style="font-size:24px;font-weight:800;letter-spacing:.04em;text-align:center;margin:12px 0">${esc(ussdCode)}</p><p>Suivez les instructions affichées par votre opérateur. Le code obtenu n'est pas cette syntaxe : revenez ensuite sur Votify pour le saisir à l'étape 2.</p></div>`
       : "";
      if(requiresOtp){
-      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez ici le code de paiement obtenu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code obtenu après la syntaxe USSD"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
-     }else{
-      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
-     }
-     panel.appendChild(actionBox);
-     const confirmButton=actionBox.querySelector(".monerails-confirm-button");
-     if(confirmButton){
-      confirmButton.addEventListener("click",()=>{
-       if(typeof window.authorizeMonerailsVote==="function"){
-        window.authorizeMonerailsVote(String(voteId),String(candidateId));
-       }else{
-        message("La fonction de validation du paiement n'est pas chargée. Actualisez la page.",true);
-       }
-      });
-     }
-    }
-    const amountText=Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF";
-    message(requiresOtp
-     ? "Demande créée : "+amountText+". Obtenez votre code de validation puis saisissez-le ci-dessous."
-     : "Demande créée : "+amountText+". Suivez les instructions Monerails et validez sur votre téléphone.");
-   }else{
-    message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
-   }
-   if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
-   return;
-  }
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez ici le code de paiement obtenu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code obtenu après la syntaxe USSD"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${
+      }
   if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
   window.location.href=result.checkout_url;
  }catch(err){
@@ -1288,7 +1272,8 @@ async function loadOrganizerDashboard(){
   const rows=Array.isArray(data.competitions)?data.competitions:[];
   const withdrawalsData=await api("/api/organizer/withdrawals");
   const withdrawals=Array.isArray(withdrawalsData.withdrawals)?withdrawalsData.withdrawals:[];
-  const totals={votes:0,transactions:0,revenue:{},available:{},pendingWithdrawals:{},pendingWithdrawalCount:0};
+  const totals={votes:0,transactions:0,revenue:{},available:{},pendingWithdrawals:{},approvedWithdrawals:{},pendingWithdrawalCount:0};
+  const adjustments={};
   const add=(target,currency,value)=>{const key=String(currency||"XOF").toUpperCase();target[key]=(target[key]||0)+Number(value||0)};
   rows.forEach(c=>{
    const currency=String(c.currency||"XOF").toUpperCase();
@@ -1296,17 +1281,28 @@ async function loadOrganizerDashboard(){
    totals.transactions+=Number(c.confirmed_transactions||0);
    add(totals.revenue,currency,c.gross_amount);
    add(totals.available,currency,c.available_amount);
+   if(!adjustments[currency])adjustments[currency]=c;
   });
   withdrawals.filter(w=>w.status==="pending").forEach(w=>{
    add(totals.pendingWithdrawals,w.currency,w.amount);
    totals.pendingWithdrawalCount++;
+  });
+  withdrawals.filter(w=>w.status==="approved").forEach(w=>add(totals.approvedWithdrawals,w.currency,w.amount));
+  Object.keys(totals.revenue).forEach(cur=>{
+   totals.available[cur]=Math.max(0,Math.round((Number(totals.revenue[cur]||0)*0.8-Number(totals.pendingWithdrawals[cur]||0)-Number(totals.approvedWithdrawals[cur]||0))*100)/100);
+  });
+  Object.entries(adjustments).forEach(([cur,a])=>{
+   if(a.available_override!==null&&a.available_override!==undefined)totals.available[cur]=Number(a.available_override);
+   if(a.pending_withdrawals_override!==null&&a.pending_withdrawals_override!==undefined)totals.pendingWithdrawals[cur]=Number(a.pending_withdrawals_override);
+   if(a.approved_withdrawals_override!==null&&a.approved_withdrawals_override!==undefined)totals.approvedWithdrawals[cur]=Number(a.approved_withdrawals_override);
   });
   const moneyLines=obj=>Object.keys(obj).length?Object.entries(obj).map(([cur,val])=>`<div class="organizer-currency-line">${money(val,cur)}</div>`).join(""):`<div class="organizer-currency-line">0 XOF</div>`;
   cards.innerHTML=`
    <div class="organizer-kpi gross"><small>REVENUS TOTAUX</small>${moneyLines(totals.revenue)}</div>
    <div class="organizer-kpi votes"><small>VOTES CONFIRMÉS</small><strong>${totals.votes.toLocaleString("fr-FR")}</strong><div class="organizer-currency-line">${totals.transactions.toLocaleString("fr-FR")} paiement(s) confirmé(s)</div></div>
    <div class="organizer-kpi available"><small>DISPONIBLE</small>${moneyLines(totals.available)}</div>
-   <div class="organizer-kpi pending"><small>RETRAITS EN ATTENTE DE VALIDATION</small>${moneyLines(totals.pendingWithdrawals)}<div class="organizer-currency-line">${totals.pendingWithdrawalCount.toLocaleString("fr-FR")} demande(s) en attente</div></div>`;
+   <div class="organizer-kpi pending"><small>RETRAITS EN ATTENTE</small>${moneyLines(totals.pendingWithdrawals)}<div class="organizer-currency-line">${totals.pendingWithdrawalCount.toLocaleString("fr-FR")} demande(s) en attente</div></div>
+   <div class="organizer-kpi pending"><small>RETRAITS EFFECTUÉS</small>${moneyLines(totals.approvedWithdrawals)}</div>`;
   const currencySelect=document.getElementById("withdrawalCurrency");
   if(currencySelect){const currencies=[...new Set(rows.map(c=>String(c.currency||"XOF").toUpperCase()))];currencySelect.innerHTML=currencies.map(cur=>`<option value="${esc(cur)}">${esc(cur)}</option>`).join("")||'<option value="XOF">XOF</option>';}
   table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Disponible</th></tr></thead><tbody>${rows.map(c=>{
@@ -1344,22 +1340,46 @@ async function loadOrganizerWithdrawals(){
 
 async function loadAdminOrganizerBalances(){
  const box=document.getElementById("adminOrganizerBalances");
+ const editor=document.getElementById("adminOrganizerAdjustmentEditor");
  if(!box)return;
  box.textContent="Chargement des soldes...";
  try{
   const r=await api("/api/admin/organizer-balances");
   const rows=Array.isArray(r.organizers)?r.organizers:[];
-  box.innerHTML=rows.length?`<table><thead><tr>
-   <th>Organisateur</th><th>Pays</th><th>Devise</th><th>Revenus confirmés</th>
-   <th>Commission VOTIFY (20 %)</th><th>Part organisateur (80 %)</th>
-   <th>Retraits en attente</th><th>Retraits approuvés</th><th>Solde disponible</th>
-  </tr></thead><tbody>${rows.map(o=>`<tr>
-   <td><strong>${esc(o.organizer_name||"Organisateur")}</strong><br><span class="muted">${esc(o.organizer_email||"")}</span></td>
-   <td>${esc(o.country||"—")}</td><td>${esc(o.currency||"XOF")}</td>
-   <td>${money(o.gross_amount,o.currency)}</td><td>${money(o.platform_commission,o.currency)}</td>
-   <td>${money(o.organizer_share,o.currency)}</td><td>${money(o.pending_withdrawals,o.currency)}</td>
-   <td>${money(o.approved_withdrawals,o.currency)}</td><td><strong>${money(o.available_amount,o.currency)}</strong></td>
+  box.innerHTML=rows.length?`<table><thead><tr><th>Organisateur</th><th>Devise</th><th>Revenus confirmés</th><th>Commission (20 %)</th><th>Part organisateur (80 %)</th><th>Retraits en attente</th><th>Retraits approuvés</th><th>Disponible</th></tr></thead><tbody>${rows.map(o=>`<tr>
+   <td><strong>${esc(o.organizer_name||"Organisateur")}</strong><br><span class="muted">${esc(o.organizer_email||"")}</span></td><td>${esc(o.currency||"XOF")}</td>
+   <td>${money(o.gross_amount,o.currency)}</td><td>${money(o.platform_commission,o.currency)}</td><td>${money(o.organizer_share,o.currency)}</td>
+   <td>${money(o.pending_withdrawals_override??o.pending_withdrawals,o.currency)}</td><td>${money(o.approved_withdrawals_override??o.approved_withdrawals,o.currency)}</td><td><strong>${money(o.available_amount,o.currency)}</strong></td>
   </tr>`).join("")}</tbody></table>`:"<p>Aucun organisateur trouvé.</p>";
+  if(editor)editor.innerHTML=rows.length?`<table><thead><tr><th>Organisateur / devise</th><th>Solde disponible</th><th>Retraits en attente</th><th>Retraits effectués</th><th>Motif obligatoire</th><th>Action</th></tr></thead><tbody>${rows.map(o=>`<tr>
+   <td><strong>${esc(o.organizer_name)}</strong><br>${esc(o.organizer_email||"")}<br><span class="badge">${esc(o.currency||"XOF")}</span></td>
+   <td><input type="number" min="0" step="0.01" id="adj-available-${o.organizer_id}-${esc(o.currency)}" placeholder="Automatique" value="${o.available_override??""}"></td>
+   <td><input type="number" min="0" step="0.01" id="adj-pending-${o.organizer_id}-${esc(o.currency)}" placeholder="Automatique" value="${o.pending_withdrawals_override??""}"></td>
+   <td><input type="number" min="0" step="0.01" id="adj-approved-${o.organizer_id}-${esc(o.currency)}" placeholder="Automatique" value="${o.approved_withdrawals_override??""}"></td>
+   <td><input type="text" maxlength="500" id="adj-reason-${o.organizer_id}-${esc(o.currency)}" placeholder="Motif"></td>
+   <td><button class="btn" type="button" onclick="saveOrganizerDashboardAdjustment('${esc(o.organizer_id)}','${esc(o.currency||"XOF")}')">Enregistrer</button></td>
+  </tr>`).join("")}</tbody></table>`:"<p>Aucun organisateur à modifier.</p>";
+ }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;if(editor)editor.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
+}
+
+async function saveOrganizerDashboardAdjustment(organizerId,currency){
+ const get=id=>document.getElementById(id)?.value.trim()??"";const suffix=`${organizerId}-${currency}`;
+ const data={currency,reason:get(`adj-reason-${suffix}`)};
+ data.available_override=get(`adj-available-${suffix}`);data.pending_withdrawals_override=get(`adj-pending-${suffix}`);data.approved_withdrawals_override=get(`adj-approved-${suffix}`);
+ for(const key of ["available_override","pending_withdrawals_override","approved_withdrawals_override"]){
+  if(data[key]!==""&&(!Number.isFinite(Number(data[key]))||Number(data[key])<0)){message("Saisissez des montants positifs valides.",true);return;}
+  if(data[key]==="")data[key]=null;
+ }
+ if(data.reason.length<3){message("Indiquez le motif de cette modification.",true);return;}
+ if(!confirm(`Confirmer la modification des chiffres affichés pour cet organisateur (${currency}) ?`))return;
+ try{const r=await api(`/api/admin/organizer-balances/${encodeURIComponent(organizerId)}`,{method:"PATCH",body:JSON.stringify(data)});message(r.message||"Modification enregistrée.");await Promise.all([loadAdminOrganizerBalances(),loadAdminOrganizerAdjustmentHistory()]);}
+ catch(err){message(err.message,true)}
+}
+
+async function loadAdminOrganizerAdjustmentHistory(){
+ const box=document.getElementById("adminOrganizerAdjustmentHistory");if(!box)return;box.textContent="Chargement de l’historique...";
+ try{const r=await api("/api/admin/organizer-adjustment-history");const rows=r.history||[];
+  box.innerHTML=rows.length?`<table><thead><tr><th>Date</th><th>Organisateur</th><th>Devise</th><th>Disponible</th><th>Retraits en attente</th><th>Retraits effectués</th><th>Motif</th><th>Administrateur</th></tr></thead><tbody>${rows.map(h=>`<tr><td>${fmtDate(h.created_at)}</td><td>${esc(h.organizer_name)}</td><td>${esc(h.currency)}</td><td>${h.available_before??"Auto"} → ${h.available_after??"Auto"}</td><td>${h.pending_before??"Auto"} → ${h.pending_after??"Auto"}</td><td>${h.approved_before??"Auto"} → ${h.approved_after??"Auto"}</td><td>${esc(h.reason)}</td><td>${esc(h.admin_name||"—")}</td></tr>`).join("")}</tbody></table>`:"<p>Aucune modification enregistrée.</p>";
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
 }
 
@@ -1895,6 +1915,7 @@ async function loadAdmin(){
  juryCard?.classList.remove("hidden");
  loadAdminWithdrawals();
  loadAdminOrganizerBalances();
+ loadAdminOrganizerAdjustmentHistory();
  try{
   const r=await api("/api/admin/overview");
   const statLabels = {
@@ -2197,3 +2218,4 @@ document.getElementById("ticketEventForm")?.addEventListener("submit",async e=>{
 </body>
 </html>
   
+    
