@@ -881,6 +881,20 @@ async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS idx_withdrawals_status_date
       ON organizer_withdrawals(status, created_at);
 
+    CREATE TABLE IF NOT EXISTS organizer_balance_adjustments (
+      id BIGSERIAL PRIMARY KEY,
+      organizer_id BIGINT NOT NULL REFERENCES users(id),
+      admin_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      currency VARCHAR(10) NOT NULL,
+      previous_available NUMERIC(18,2) NOT NULL,
+      new_available NUMERIC(18,2) NOT NULL CHECK (new_available >= 0),
+      delta_amount NUMERIC(18,2) NOT NULL,
+      reason TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_balance_adjustments_owner_currency
+      ON organizer_balance_adjustments(organizer_id, currency, created_at);
+
     CREATE INDEX IF NOT EXISTS idx_competitions_status
       ON competitions(status);
     CREATE INDEX IF NOT EXISTS idx_competitions_organizer
@@ -1741,7 +1755,9 @@ app.get('/api/organizer/dashboard', authenticate,
         GREATEST(ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)
           - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
                       WHERE w.organizer_id=c.organizer_id AND w.currency=UPPER(c.currency)
-                        AND w.status IN ('pending','approved')),0),0)::numeric(18,2)
+                        AND w.status IN ('pending','approved')),0)
+          + COALESCE((SELECT SUM(a.delta_amount) FROM organizer_balance_adjustments a
+                      WHERE a.organizer_id=c.organizer_id AND a.currency=UPPER(c.currency)),0),0)::numeric(18,2)
           AS available_amount,
         COUNT(v.id) FILTER (WHERE v.status = 'pending')::int
           AS pending_transactions,
@@ -1757,49 +1773,6 @@ app.get('/api/organizer/dashboard', authenticate,
     `, [req.user.role, req.user.id]);
 
     res.json({ competitions: result.rows });
-  })
-);
-
-// ADMIN : vue consolidée des soldes organisateurs (même calcul que leur tableau de bord).
-// Cette route est en lecture seule et ne modifie aucune transaction ni logique de vote.
-app.get('/api/admin/organizer-balances', authenticate, allowRoles('admin'),
-  asyncHandler(async (req, res) => {
-    const result = await pool.query(`
-      WITH organizer_revenue AS (
-        SELECT c.organizer_id, UPPER(c.currency) AS currency,
-          COUNT(v.id) FILTER (WHERE v.status='confirmed')::int AS confirmed_transactions,
-          COALESCE(SUM(v.quantity) FILTER (WHERE v.status='confirmed'),0)::bigint AS total_votes,
-          COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)::numeric(18,2) AS gross_amount,
-          COALESCE(SUM(v.amount) FILTER (WHERE v.status='pending'),0)::numeric(18,2) AS pending_gross_amount
-        FROM competitions c
-        LEFT JOIN vote_transactions v ON v.competition_id=c.id
-        GROUP BY c.organizer_id, UPPER(c.currency)
-      ), withdrawal_totals AS (
-        SELECT organizer_id, UPPER(currency) AS currency,
-          COALESCE(SUM(amount) FILTER (WHERE status='pending'),0)::numeric(18,2) AS pending_withdrawals,
-          COALESCE(SUM(amount) FILTER (WHERE status='approved'),0)::numeric(18,2) AS approved_withdrawals
-        FROM organizer_withdrawals
-        GROUP BY organizer_id, UPPER(currency)
-      )
-      SELECT u.id AS organizer_id, u.full_name AS organizer_name, u.email AS organizer_email,
-        u.country, COALESCE(r.currency, w.currency, 'XOF') AS currency,
-        COALESCE(r.confirmed_transactions,0)::int AS confirmed_transactions,
-        COALESCE(r.total_votes,0)::bigint AS total_votes,
-        COALESCE(r.gross_amount,0)::numeric(18,2) AS gross_amount,
-        ROUND(COALESCE(r.gross_amount,0)*0.20,2)::numeric(18,2) AS platform_commission,
-        ROUND(COALESCE(r.gross_amount,0)*0.80,2)::numeric(18,2) AS organizer_share,
-        COALESCE(w.pending_withdrawals,0)::numeric(18,2) AS pending_withdrawals,
-        COALESCE(w.approved_withdrawals,0)::numeric(18,2) AS approved_withdrawals,
-        GREATEST(ROUND(COALESCE(r.gross_amount,0)*0.80,2)
-          - COALESCE(w.pending_withdrawals,0) - COALESCE(w.approved_withdrawals,0),0)::numeric(18,2) AS available_amount,
-        ROUND(COALESCE(r.pending_gross_amount,0)*0.80,2)::numeric(18,2) AS pending_organizer_share
-      FROM users u
-      LEFT JOIN organizer_revenue r ON r.organizer_id=u.id
-      LEFT JOIN withdrawal_totals w ON w.organizer_id=u.id AND (r.currency IS NULL OR w.currency=r.currency)
-      WHERE u.role='organizer'
-      ORDER BY u.full_name, currency
-    `);
-    res.json({ organizers: result.rows });
   })
 );
 
@@ -1840,7 +1813,9 @@ app.post('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
         SELECT ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)*0.80,2)
           - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
                       WHERE w.organizer_id=$1 AND w.currency=$2
-                        AND w.status IN ('pending','approved')),0) AS available
+                        AND w.status IN ('pending','approved')),0)
+          + COALESCE((SELECT SUM(a.delta_amount) FROM organizer_balance_adjustments a
+                      WHERE a.organizer_id=$1 AND a.currency=$2),0) AS available
         FROM vote_transactions v
         JOIN competitions c ON c.id=v.competition_id
         WHERE c.organizer_id=$1 AND UPPER(c.currency)=$2
@@ -1865,6 +1840,91 @@ app.post('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
 );
 
 // ADMIN : consultation et validation/refus des demandes de retrait
+// ADMIN : consultation consolidée des soldes organisateurs, ajustements inclus.
+app.get('/api/admin/organizer-balances', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(`
+      WITH revenue AS (
+        SELECT c.organizer_id, UPPER(c.currency) AS currency,
+          COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)::numeric(18,2) AS gross_amount
+        FROM competitions c LEFT JOIN vote_transactions v ON v.competition_id=c.id
+        GROUP BY c.organizer_id, UPPER(c.currency)
+      ), withdrawals AS (
+        SELECT organizer_id, UPPER(currency) AS currency,
+          COALESCE(SUM(amount) FILTER (WHERE status='pending'),0)::numeric(18,2) AS pending_withdrawals,
+          COALESCE(SUM(amount) FILTER (WHERE status='approved'),0)::numeric(18,2) AS approved_withdrawals
+        FROM organizer_withdrawals GROUP BY organizer_id, UPPER(currency)
+      ), adjustments AS (
+        SELECT organizer_id, UPPER(currency) AS currency,
+          COALESCE(SUM(delta_amount),0)::numeric(18,2) AS adjustment_total
+        FROM organizer_balance_adjustments GROUP BY organizer_id, UPPER(currency)
+      )
+      SELECT u.id AS organizer_id,u.full_name AS organizer_name,u.email AS organizer_email,u.country,
+        COALESCE(r.currency,w.currency,a.currency,'XOF') AS currency,
+        COALESCE(r.gross_amount,0)::numeric(18,2) AS gross_amount,
+        ROUND(COALESCE(r.gross_amount,0)*0.20,2)::numeric(18,2) AS platform_commission,
+        ROUND(COALESCE(r.gross_amount,0)*0.80,2)::numeric(18,2) AS organizer_share,
+        COALESCE(w.pending_withdrawals,0)::numeric(18,2) AS pending_withdrawals,
+        COALESCE(w.approved_withdrawals,0)::numeric(18,2) AS approved_withdrawals,
+        COALESCE(a.adjustment_total,0)::numeric(18,2) AS adjustment_total,
+        GREATEST(ROUND(COALESCE(r.gross_amount,0)*0.80,2)-COALESCE(w.pending_withdrawals,0)
+          -COALESCE(w.approved_withdrawals,0)+COALESCE(a.adjustment_total,0),0)::numeric(18,2) AS available_amount
+      FROM users u LEFT JOIN revenue r ON r.organizer_id=u.id
+      LEFT JOIN withdrawals w ON w.organizer_id=u.id AND (r.currency IS NULL OR w.currency=r.currency)
+      LEFT JOIN adjustments a ON a.organizer_id=u.id AND a.currency=COALESCE(r.currency,w.currency,'XOF')
+      WHERE u.role='organizer' ORDER BY u.full_name
+    `);
+    res.json({ organizers: result.rows });
+  })
+);
+
+// ADMIN : fixer le solde cible sans modifier les paiements ni les votes.
+app.post('/api/admin/organizer-balances/:organizerId/adjust', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const organizerId=String(req.params.organizerId||'');
+    const currency=clean(req.body.currency||'XOF').toUpperCase();
+    const target=Number(req.body.target_available);
+    const reason=clean(req.body.reason).slice(0,500);
+    if(!validId(organizerId)||! /^[A-Z]{3,10}$/.test(currency)||!Number.isFinite(target)||target<0||target>1000000000000){
+      return res.status(400).json({error:'Organisateur, devise ou nouveau solde invalide.'});
+    }
+    const client=await pool.connect();
+    try{
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock($1::bigint)',[organizerId]);
+      const owner=await client.query("SELECT id FROM users WHERE id=$1 AND role='organizer' FOR UPDATE",[organizerId]);
+      if(!owner.rows.length){await client.query('ROLLBACK');return res.status(404).json({error:'Organisateur introuvable.'});}
+      const totals=await client.query(`
+        SELECT ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)*0.80,2)
+          -COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w WHERE w.organizer_id=$1
+            AND UPPER(w.currency)=$2 AND w.status IN ('pending','approved')),0)
+          +COALESCE((SELECT SUM(a.delta_amount) FROM organizer_balance_adjustments a
+            WHERE a.organizer_id=$1 AND a.currency=$2),0) AS current_available
+        FROM competitions c LEFT JOIN vote_transactions v ON v.competition_id=c.id
+        WHERE c.organizer_id=$1 AND UPPER(c.currency)=$2
+      `,[organizerId,currency]);
+      const previous=Math.max(0,Number(totals.rows[0]?.current_available||0));
+      const delta=Number((target-previous).toFixed(2));
+      await client.query(`INSERT INTO organizer_balance_adjustments
+        (organizer_id,admin_id,currency,previous_available,new_available,delta_amount,reason)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)`,[organizerId,req.user.id,currency,previous,target,delta,reason||null]);
+      await client.query('COMMIT');
+      res.json({message:'Solde organisateur mis à jour.',previous_available:previous,new_available:target,delta_amount:delta,currency});
+    }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
+    finally{client.release();}
+  })
+);
+
+app.get('/api/admin/organizer-balance-adjustments', authenticate, allowRoles('admin'),
+  asyncHandler(async (req,res)=>{
+    const result=await pool.query(`SELECT a.id,a.organizer_id,u.full_name AS organizer_name,a.currency,
+      a.previous_available,a.new_available,a.delta_amount,a.reason,a.created_at,ad.full_name AS admin_name
+      FROM organizer_balance_adjustments a JOIN users u ON u.id=a.organizer_id
+      LEFT JOIN users ad ON ad.id=a.admin_id ORDER BY a.created_at DESC LIMIT 300`);
+    res.json({adjustments:result.rows});
+  })
+);
+
 app.get('/api/admin/withdrawals', authenticate, allowRoles('admin'),
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
