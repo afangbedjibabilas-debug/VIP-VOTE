@@ -464,8 +464,6 @@ header .headerbtn{color:#17345f}
    <p class="small muted">Vue administrateur des revenus confirmés, de la commission VOTIFY de 20 %, de la part organisateur de 80 % et du solde disponible après prise en compte des retraits en attente et approuvés.</p>
    <button class="btn secondary" onclick="loadAdminOrganizerBalances()">Actualiser les soldes</button>
    <div id="adminOrganizerBalances" class="tablewrap">Chargement...</div>
-   <h3>Historique des modifications de soldes</h3>
-   <div id="adminBalanceAdjustments" class="tablewrap"></div>
   </div>
   <div class="card">
    <h3>Demandes de retrait des organisateurs</h3>
@@ -1097,8 +1095,22 @@ async function submitVote(candidateId, price, currency){
      const confirmButton=actionBox.querySelector(".monerails-confirm-button");
      if(confirmButton){
       confirmButton.addEventListener("click",()=>{
-       if(typeof window.authorizeMonerailsVot
-        if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
+       if(typeof window.authorizeMonerailsVote==="function"){
+        window.authorizeMonerailsVote(String(voteId),String(candidateId));
+       }else{
+        message("La fonction de validation du paiement n'est pas chargée. Actualisez la page.",true);
+       }
+      });
+     }
+    }
+    const amountText=Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF";
+    message(requiresOtp
+     ? "Demande créée : "+amountText+". Obtenez votre code de validation puis saisissez-le ci-dessous."
+     : "Demande créée : "+amountText+". Suivez les instructions Monerails et validez sur votre téléphone.");
+   }else{
+    message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
+   }
+   if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
   }
   if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
@@ -1340,40 +1352,14 @@ async function loadAdminOrganizerBalances(){
   box.innerHTML=rows.length?`<table><thead><tr>
    <th>Organisateur</th><th>Pays</th><th>Devise</th><th>Revenus confirmés</th>
    <th>Commission VOTIFY (20 %)</th><th>Part organisateur (80 %)</th>
-   <th>Retraits en attente</th><th>Retraits approuvés</th><th>Solde disponible</th><th>Définir un nouveau solde</th>
+   <th>Retraits en attente</th><th>Retraits approuvés</th><th>Solde disponible</th>
   </tr></thead><tbody>${rows.map(o=>`<tr>
    <td><strong>${esc(o.organizer_name||"Organisateur")}</strong><br><span class="muted">${esc(o.organizer_email||"")}</span></td>
    <td>${esc(o.country||"—")}</td><td>${esc(o.currency||"XOF")}</td>
    <td>${money(o.gross_amount,o.currency)}</td><td>${money(o.platform_commission,o.currency)}</td>
    <td>${money(o.organizer_share,o.currency)}</td><td>${money(o.pending_withdrawals,o.currency)}</td>
-   <td>${money(o.approved_withdrawals,o.currency)}</td><td><strong>${money(o.available_amount,o.currency)}</strong><br><small class="muted">Ajustement : ${money(o.adjustment_total||0,o.currency)}</small></td>
-   <td><input type="number" min="0" step="0.01" id="admin-balance-target-${esc(o.organizer_id)}-${esc(o.currency)}" value="${Number(o.available_amount||0)}" style="min-width:130px;margin:3px 0"><button class="btn" onclick="setOrganizerBalance('${esc(o.organizer_id)}','${esc(o.currency)}')">Enregistrer</button></td>
+   <td>${money(o.approved_withdrawals,o.currency)}</td><td><strong>${money(o.available_amount,o.currency)}</strong></td>
   </tr>`).join("")}</tbody></table>`:"<p>Aucun organisateur trouvé.</p>";
- await loadAdminBalanceAdjustments();
- }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
-}
-
-async function setOrganizerBalance(organizerId,currency){
- const input=document.getElementById(`admin-balance-target-${organizerId}-${currency}`);
- const target=Number(input?.value);
- if(!Number.isFinite(target)||target<0){message("Saisissez un solde valide supérieur ou égal à zéro.",true);return;}
- const reason=window.prompt("Motif de cet ajustement (facultatif) :","");
- if(reason===null)return;
- if(!confirm(`Confirmer le nouveau solde de ${money(target,currency)} pour cet organisateur ?`))return;
- try{
-  const r=await api(`/api/admin/organizer-balances/${encodeURIComponent(organizerId)}/adjust`,{
-   method:"POST",body:JSON.stringify({currency,target_available:target,reason})
-  });
-  message(`${r.message} Ancien solde : ${money(r.previous_available,currency)} · Nouveau solde : ${money(r.new_available,currency)}.`);
-  await loadAdminOrganizerBalances();
- }catch(err){message(err.message,true)}
-}
-
-async function loadAdminBalanceAdjustments(){
- const box=document.getElementById("adminBalanceAdjustments");if(!box)return;
- try{
-  const r=await api("/api/admin/organizer-balance-adjustments");const rows=r.adjustments||[];
-  box.innerHTML=rows.length?`<table><thead><tr><th>Date</th><th>Organisateur</th><th>Ancien solde</th><th>Nouveau solde</th><th>Écart</th><th>Administrateur</th><th>Motif</th></tr></thead><tbody>${rows.map(a=>`<tr><td>${fmtDate(a.created_at)}</td><td>${esc(a.organizer_name)}</td><td>${money(a.previous_available,a.currency)}</td><td><strong>${money(a.new_available,a.currency)}</strong></td><td>${money(a.delta_amount,a.currency)}</td><td>${esc(a.admin_name||"—")}</td><td>${esc(a.reason||"—")}</td></tr>`).join("")}</tbody></table>`:"<p>Aucun ajustement enregistré.</p>";
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`;}
 }
 
@@ -2211,4 +2197,3 @@ document.getElementById("ticketEventForm")?.addEventListener("submit",async e=>{
 </body>
 </html>
   
-     
