@@ -1758,6 +1758,13 @@ app.get('/api/organizer/dashboard', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
+      WITH withdrawal_totals AS (
+        SELECT organizer_id, UPPER(currency) AS currency,
+               COALESCE(SUM(amount) FILTER (WHERE status IN ('pending','approved')), 0)::numeric(18,2)
+                 AS reserved_withdrawals
+        FROM organizer_withdrawals
+        GROUP BY organizer_id, UPPER(currency)
+      )
       SELECT
         c.id,
         c.title,
@@ -1769,11 +1776,11 @@ app.get('/api/organizer/dashboard', authenticate,
           AS total_votes,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2)
           AS gross_amount,
-        GREATEST(ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)
-          - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
-                      WHERE w.organizer_id=c.organizer_id AND w.currency=UPPER(COALESCE(v.currency, 'XOF'))
-                        AND w.status IN ('pending','approved')),0),0)::numeric(18,2)
-          AS available_amount,
+        GREATEST(
+          ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)
+          - COALESCE(MAX(wt.reserved_withdrawals), 0),
+          0
+        )::numeric(18,2) AS available_amount,
         COUNT(v.id) FILTER (WHERE v.status = 'pending')::int
           AS pending_transactions,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2)
@@ -1784,6 +1791,9 @@ app.get('/api/organizer/dashboard', authenticate,
       LEFT JOIN categories cat ON cat.competition_id = c.id
       LEFT JOIN candidates ca ON ca.category_id = cat.id
       LEFT JOIN vote_transactions v ON v.candidate_id = ca.id
+      LEFT JOIN withdrawal_totals wt
+        ON wt.organizer_id = c.organizer_id
+       AND wt.currency = UPPER(COALESCE(v.currency, 'XOF'))
       WHERE ($1 = 'admin' OR c.organizer_id = $2)
       GROUP BY c.id, UPPER(COALESCE(v.currency, 'XOF'))
       ORDER BY c.created_at DESC
