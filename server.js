@@ -2252,8 +2252,100 @@ app.post('/api/votes/prepare', optionalAuthenticate,
       return res.status(400).json({ error: 'Montant ou devise de la compétition invalide' });
     }
 
-    // Guinée : SASPAY (comme le flux standard). Les anciennes transactions Monerails
-    // restent prises en charge par leurs webhooks pour éviter de perdre une confirmation déjà engagée.
+    // Guinée : Monerails. Niger, Centrafrique, Tchad, Mauritanie et Mali : SebPay.
+    if (paymentCountry === 'GN') {
+      if (currency !== 'XOF') return res.status(400).json({ error: 'Les compétitions destinées à la Guinée doivent être tarifées en FCFA (XOF).' });
+      const normalizedPhone = phone.replace(/\D/g, '');
+      const guineanPhone = normalizedPhone.startsWith('224') ? normalizedPhone : `224${normalizedPhone}`;
+      if (!/^224\d{9}$/.test(guineanPhone) || !['MTN', 'ORANGE'].includes(operator)) {
+        return res.status(400).json({ error: 'Pour la Guinée, indiquez un numéro Mobile Money valide (9 chiffres) et choisissez MTN ou Orange Money.' });
+      }
+      const apiKey = process.env.MONERAILS_API_KEY;
+      if (!apiKey) return res.status(503).json({ error: 'Paiement Monerails Guinée non configuré.' });
+      const quote = await getXofToGnfRate();
+      const amountGnf = Math.ceil(amount * quote.rate);
+      if (!Number.isSafeInteger(amountGnf) || amountGnf <= 0) return res.status(500).json({ error: 'Conversion XOF/GNF invalide.' });
+
+      const inserted = await pool.query(`
+        INSERT INTO vote_transactions
+          (voter_id,voter_name,voter_email,candidate_id,competition_id,quantity,amount,currency,
+           payment_provider,status,charged_amount,charged_currency,payment_country,payer_phone,
+           payment_operator,fx_rate,fx_rate_source,fx_rate_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'XOF','MONERAILS','pending',$8,'GNF','GN',$9,$10,$11,$12,$13::timestamptz)
+        RETURNING id,candidate_id,competition_id,quantity,amount,currency,status,charged_amount,charged_currency
+      `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId, candidate.competition_id,
+        quantity, amount, amountGnf, guineanPhone, operator, quote.rate, quote.source, quote.date]);
+      const vote = inserted.rows[0];
+      const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
+      try {
+        const paymentResponse = await fetch(`${baseUrl}/collections`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json',
+            'Idempotency-Key': `votify-vote-${vote.id}` },
+          body: JSON.stringify({
+            amount: amountGnf,
+            currency: 'GNF',
+            country: 'GN',
+            operator,
+            phone: guineanPhone,
+            customer: { name: voterName },
+            client_reference: `votify_vote_${vote.id}`
+          }),
+          signal: AbortSignal.timeout(20000)
+        });
+        const responseText = await paymentResponse.text();
+        let payload = {};
+        try {
+          payload = responseText ? JSON.parse(responseText) : {};
+        } catch (_) {
+          payload = { raw_response: responseText.slice(0, 2000) };
+        }
+        const collection = payload.data || payload;
+        if (!paymentResponse.ok || !collection.id) {
+          const providerMessage = payload?.error?.message || payload?.message ||
+            payload?.detail || payload?.error || `HTTP ${paymentResponse.status}`;
+          const diagnostic = {
+            httpStatus: paymentResponse.status,
+            providerMessage: typeof providerMessage === 'string'
+              ? providerMessage : JSON.stringify(providerMessage),
+            providerCode: payload?.error?.code || payload?.code || null,
+            providerType: payload?.error?.type || payload?.type || null,
+            responseBody: payload
+          };
+          const error = new Error(diagnostic.providerMessage);
+          error.monerailsDiagnostic = diagnostic;
+          throw error;
+        }
+        await pool.query(`UPDATE vote_transactions SET provider_reference=$1 WHERE id=$2 AND status='pending'`,
+          [String(collection.id), vote.id]);
+        return res.status(201).json({
+          message: 'Demande Mobile Money envoyée. Validez le paiement sur votre téléphone.',
+          provider: 'MONERAILS', vote, collection_id: collection.id,
+          status: collection.status || 'pending',
+          next_action: collection.next_action || null,
+          ussd_code: collection.next_action?.ussd_code || null,
+          payment_url: collection.url || collection.next_action?.url || null,
+          failure_message: collection.failure_message || null,
+          amount_xof: amount, amount_gnf: amountGnf, exchange_rate: quote.rate, rate_date: quote.date
+        });
+      } catch (error) {
+        await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
+        if (error.monerailsDiagnostic) {
+          // Diagnostic utile sans journaliser la clé API, le numéro ou l'identité du payeur.
+          const diagnostic = error.monerailsDiagnostic;
+          console.error('Monerails collection rejected:', JSON.stringify({
+            httpStatus: diagnostic.httpStatus,
+            providerMessage: diagnostic.providerMessage,
+            providerCode: diagnostic.providerCode,
+            providerType: diagnostic.providerType,
+            responseBody: redactMonerailsResponse(diagnostic.responseBody)
+          }));
+        } else {
+          console.error('Monerails collection transport error:', error.message);
+        }
+        return res.status(502).json({ error: 'Impossible de démarrer le paiement Monerails.' });
+      }
+    }
 
     const sebpayCountries = new Set(['NE', 'CF', 'TD', 'MR', 'ML']);
     if (sebpayCountries.has(paymentCountry)) {
