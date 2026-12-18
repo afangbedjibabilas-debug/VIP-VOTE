@@ -952,7 +952,11 @@ function showVotePanel(candidateId, price, currency, candidateName){
     <option value="GH">Ghana</option><option value="NG">Nigeria</option><option value="OTHER">Autre pays</option>
    </select>
    <div id="guinea-payment-fields-${esc(candidateId)}" hidden>
-    <p class="notice">Pour la Guinée, le paiement des votes est désormais traité par SASPAY. Vous serez redirigé vers la page de paiement sécurisée pour choisir le moyen de paiement disponible.</p>
+    <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money guinéen</label>
+    <input id="vote-phone-${esc(candidateId)}" type="tel" maxlength="25" placeholder="Ex. 620000000">
+    <label for="vote-operator-${esc(candidateId)}">Opérateur Mobile Money</label>
+    <select id="vote-operator-${esc(candidateId)}"><option value="">Chargement des opérateurs...</option></select>
+    <p class="muted small">En Guinée, le paiement est traité en GNF par Monerails.</p>
    </div>
    <label for="vote-quantity-${esc(candidateId)}">Nombre de votes</label>
    <input id="vote-quantity-${esc(candidateId)}" type="number" min="1" max="10000" step="1" value="1" inputmode="numeric" oninput="updateVoteTotal('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
@@ -973,21 +977,36 @@ function updateVoteTotal(candidateId, price, currency){
  const quantity=Number(input.value);
  if(!Number.isInteger(quantity)||quantity<1||quantity>10000){total.textContent="Quantité invalide";if(note)note.hidden=true;return;}
  const amount=quantity*price;
- total.textContent=money(amount,currency);
- if(note){
-  if(country==="GN"){
-   note.hidden=false;
-   note.textContent="Paiement de la Guinée via SASPAY. Le montant et les moyens de paiement disponibles seront affichés sur la page sécurisée SASPAY.";
-  }else{
-   note.hidden=true;
-  }
- }
+ if(country==="GN" && String(currency).toUpperCase()==="XOF"){
+  total.textContent=money(amount,currency);
+  if(note){note.hidden=false;note.textContent="Conversion en GNF en cours…";}
+  fetch(API+"/api/payments/gnf-quote?amount="+encodeURIComponent(amount))
+   .then(r=>r.json().then(data=>({ok:r.ok,data})))
+   .then(({ok,data})=>{if(!ok)throw new Error(data.error||"Taux indisponible");
+    if(note){note.hidden=false;note.textContent="Montant estimé : "+Number(data.amount_gnf).toLocaleString("fr-FR")+" GNF (taux du "+data.rate_date+"). Le montant final sera confirmé avant paiement.";}
+   }).catch(err=>{if(note){note.hidden=false;note.textContent=err.message;}});
+ }else{total.textContent=money(amount,currency);if(note)note.hidden=true;}
 }
 
-function toggleGuineaPayment(candidateId, price, currency){
+async function toggleGuineaPayment(candidateId, price, currency){
  const country=document.getElementById("vote-country-"+candidateId)?.value;
  const fields=document.getElementById("guinea-payment-fields-"+candidateId);
  if(fields)fields.hidden=country!=="GN";
+ if(country==="GN"){
+  const select=document.getElementById("vote-operator-"+candidateId);
+  if(select && select.dataset.loaded!=="yes"){
+   select.innerHTML='<option value="">Chargement...</option>';
+   try{
+    const response=await fetch(API+"/api/payments/monerails/operators");
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
+    const operators=data.operators||[];
+    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}" data-ussd-code="${esc(op.ussd_code||"")}">${esc(op.name||op.code)}</option>`).join("");
+    select.dataset.loaded="yes";
+    if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
+   }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
+  }
+ }
  updateVoteTotal(candidateId,price,currency);
 }
 
@@ -996,13 +1015,20 @@ async function submitVote(candidateId, price, currency){
  const emailInput=document.getElementById("vote-email-"+candidateId);
  const input=document.getElementById("vote-quantity-"+candidateId);
  const countryInput=document.getElementById("vote-country-"+candidateId);
+ const phoneInput=document.getElementById("vote-phone-"+candidateId);
+ const operatorInput=document.getElementById("vote-operator-"+candidateId);
  const button=document.getElementById("vote-submit-"+candidateId);
  const name=String(nameInput?.value||"").trim();
  const email=String(emailInput?.value||"").trim().toLowerCase();
  const quantity=Number(input?.value);
  const paymentCountry=String(countryInput?.value||"").trim();
+ const phone=String(phoneInput?.value||"").trim();
+ const operator=String(operatorInput?.value||"").trim();
+ const selectedOperatorOption=operatorInput?.selectedOptions?.[0];
+ const selectedUssdCode=String(selectedOperatorOption?.dataset?.ussdCode||"").trim();
 
  if(!paymentCountry){message("Veuillez choisir votre pays de paiement.",true);countryInput?.focus();return;}
+ if(paymentCountry==="GN" && (!phone || !operator)){message("Pour la Guinée, indiquez votre numéro Mobile Money et votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
  if(!name||name.length>120){
   message("Veuillez saisir votre nom (120 caractères maximum).",true);
   nameInput?.focus();
@@ -1029,8 +1055,64 @@ async function submitVote(candidateId, price, currency){
   const result=await api("/api/votes/prepare",{
    method:"POST",
    skipAuth:true,
-   body:JSON.stringify({candidateId,quantity,name,email,paymentCountry})
+   body:JSON.stringify({candidateId,quantity,name,email,paymentCountry,phone,operator})
   });
+  if(result.provider==="MONERAILS"){
+   const action=result.next_action||{};
+   const actionType=String(action.type||"").toLowerCase();
+   const paymentUrl=result.payment_url||action.url||"";
+   if(paymentUrl || actionType==="redirect"){
+    if(paymentUrl){window.location.href=paymentUrl;return;}
+    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paiement.");
+   }
+   const voteId=result.vote?.id;
+   const panel=document.getElementById("vote-panel-"+candidateId);
+   const paymentStatus=String(result.status||"pending").toLowerCase();
+   const countryCode=String(paymentCountry||"").trim().toUpperCase();
+   const operatorCode=String(operator||"").trim().toUpperCase();
+   // Orange Money Guinée : Monerails documente ce code USSD si l'API ne le renvoie pas.
+   // Toujours donner la priorité au code dynamique retourné par Monerails ou la liste opérateurs.
+   const documentedOrangeGuineaUssd=(countryCode==="GN"||countryCode.includes("GUINEE")||countryCode.includes("GUINÉE")) && operatorCode.includes("ORANGE")
+     ? "*144*4*2*1#" : "";
+   const ussdCode=String(action.ussd_code||result.ussd_code||selectedUssdCode||documentedOrangeGuineaUssd||"").trim();
+   const requiresOtp=paymentStatus==="requires_otp"||actionType==="otp"||Boolean(ussdCode);
+   const actionMessage=String(action.message||"").trim();
+   if(voteId && panel){
+    let actionBox=document.getElementById("monerails-otp-"+voteId);
+    if(!actionBox){
+     actionBox=document.createElement("div");
+     actionBox.id="monerails-otp-"+voteId;
+     actionBox.className="notice";
+     const ussdHtml=ussdCode
+      ? `<div class="notice"><strong>1. Composez le code USSD suivant sur votre téléphone pour obtenir votre code de paiement :</strong><p style="font-size:24px;font-weight:800;letter-spacing:.04em;text-align:center;margin:12px 0">${esc(ussdCode)}</p><p>Suivez les instructions affichées par votre opérateur. Le code obtenu n'est pas cette syntaxe : revenez ensuite sur Votify pour le saisir à l'étape 2.</p></div>`
+      : "";
+     if(requiresOtp){
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez ici le code de paiement obtenu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code obtenu après la syntaxe USSD"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
+     }else{
+      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
+     }
+     panel.appendChild(actionBox);
+     const confirmButton=actionBox.querySelector(".monerails-confirm-button");
+     if(confirmButton){
+      confirmButton.addEventListener("click",()=>{
+       if(typeof window.authorizeMonerailsVote==="function"){
+        window.authorizeMonerailsVote(String(voteId),String(candidateId));
+       }else{
+        message("La fonction de validation du paiement n'est pas chargée. Actualisez la page.",true);
+       }
+      });
+     }
+    }
+    const amountText=Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF";
+    message(requiresOtp
+     ? "Demande créée : "+amountText+". Obtenez votre code de validation puis saisissez-le ci-dessous."
+     : "Demande créée : "+amountText+". Suivez les instructions Monerails et validez sur votre téléphone.");
+   }else{
+    message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
+   }
+   if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
+   return;
+  }
   if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
   window.location.href=result.checkout_url;
  }catch(err){
