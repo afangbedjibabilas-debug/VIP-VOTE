@@ -876,37 +876,6 @@ async function initializeDatabase() {
       reviewed_at TIMESTAMPTZ
     );
 
-    -- Ajustements d'affichage du tableau de bord organisateur (sans toucher aux transactions).
-    CREATE TABLE IF NOT EXISTS organizer_dashboard_adjustments (
-      id BIGSERIAL PRIMARY KEY,
-      organizer_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      currency VARCHAR(10) NOT NULL,
-      gross_amount NUMERIC(18,2),
-      total_votes BIGINT,
-      confirmed_transactions INTEGER,
-      available_amount NUMERIC(18,2),
-      pending_amount NUMERIC(18,2),
-      pending_withdrawals NUMERIC(18,2),
-      updated_by BIGINT REFERENCES users(id),
-      reason TEXT,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      UNIQUE (organizer_id, currency)
-    );
-    CREATE TABLE IF NOT EXISTS organizer_dashboard_adjustment_history (
-      id BIGSERIAL PRIMARY KEY,
-      organizer_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      currency VARCHAR(10) NOT NULL,
-      before_values JSONB NOT NULL DEFAULT '{}'::jsonb,
-      after_values JSONB NOT NULL DEFAULT '{}'::jsonb,
-      reason TEXT NOT NULL,
-      admin_id BIGINT REFERENCES users(id),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_dashboard_adjustments_organizer
-      ON organizer_dashboard_adjustments(organizer_id, currency);
-    CREATE INDEX IF NOT EXISTS idx_dashboard_adjustment_history
-      ON organizer_dashboard_adjustment_history(organizer_id, created_at DESC);
-
     CREATE INDEX IF NOT EXISTS idx_withdrawals_organizer_status
       ON organizer_withdrawals(organizer_id, status);
     CREATE INDEX IF NOT EXISTS idx_withdrawals_status_date
@@ -1758,29 +1727,22 @@ app.get('/api/organizer/dashboard', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
-      WITH withdrawal_totals AS (
-        SELECT organizer_id, UPPER(currency) AS currency,
-               COALESCE(SUM(amount) FILTER (WHERE status IN ('pending','approved')), 0)::numeric(18,2)
-                 AS reserved_withdrawals
-        FROM organizer_withdrawals
-        GROUP BY organizer_id, UPPER(currency)
-      )
       SELECT
         c.id,
         c.title,
         c.status,
-        UPPER(COALESCE(v.currency, 'XOF')) AS currency,
+        c.currency,
         COUNT(v.id) FILTER (WHERE v.status = 'confirmed')::int
           AS confirmed_transactions,
         COALESCE(SUM(v.quantity) FILTER (WHERE v.status = 'confirmed'), 0)::bigint
           AS total_votes,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2)
           AS gross_amount,
-        GREATEST(
-          ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)
-          - COALESCE(MAX(wt.reserved_withdrawals), 0),
-          0
-        )::numeric(18,2) AS available_amount,
+        GREATEST(ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)
+          - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
+                      WHERE w.organizer_id=c.organizer_id AND w.currency=UPPER(c.currency)
+                        AND w.status IN ('pending','approved')),0),0)::numeric(18,2)
+          AS available_amount,
         COUNT(v.id) FILTER (WHERE v.status = 'pending')::int
           AS pending_transactions,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2)
@@ -1788,24 +1750,13 @@ app.get('/api/organizer/dashboard', authenticate,
         ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0) * 0.80, 2)::numeric(18,2)
           AS pending_amount
       FROM competitions c
-      LEFT JOIN categories cat ON cat.competition_id = c.id
-      LEFT JOIN candidates ca ON ca.category_id = cat.id
-      LEFT JOIN vote_transactions v ON v.candidate_id = ca.id
-      LEFT JOIN withdrawal_totals wt
-        ON wt.organizer_id = c.organizer_id
-       AND wt.currency = UPPER(COALESCE(v.currency, 'XOF'))
+      LEFT JOIN vote_transactions v ON v.competition_id = c.id
       WHERE ($1 = 'admin' OR c.organizer_id = $2)
-      GROUP BY c.id, UPPER(COALESCE(v.currency, 'XOF'))
+      GROUP BY c.id
       ORDER BY c.created_at DESC
     `, [req.user.role, req.user.id]);
 
-    const adjustments = await pool.query(`
-      SELECT currency, gross_amount, total_votes, confirmed_transactions,
-             available_amount, pending_amount, pending_withdrawals, reason, updated_at
-      FROM organizer_dashboard_adjustments
-      WHERE organizer_id = $1
-    `, [req.user.id]);
-    res.json({ competitions: result.rows, adjustments: adjustments.rows });
+    res.json({ competitions: result.rows });
   })
 );
 
@@ -1815,16 +1766,14 @@ app.get('/api/admin/organizer-balances', authenticate, allowRoles('admin'),
   asyncHandler(async (req, res) => {
     const result = await pool.query(`
       WITH organizer_revenue AS (
-        SELECT c.organizer_id, UPPER(COALESCE(v.currency, 'XOF')) AS currency,
+        SELECT c.organizer_id, UPPER(c.currency) AS currency,
           COUNT(v.id) FILTER (WHERE v.status='confirmed')::int AS confirmed_transactions,
           COALESCE(SUM(v.quantity) FILTER (WHERE v.status='confirmed'),0)::bigint AS total_votes,
           COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)::numeric(18,2) AS gross_amount,
           COALESCE(SUM(v.amount) FILTER (WHERE v.status='pending'),0)::numeric(18,2) AS pending_gross_amount
         FROM competitions c
-        LEFT JOIN categories cat ON cat.competition_id=c.id
-        LEFT JOIN candidates ca ON ca.category_id=cat.id
-        LEFT JOIN vote_transactions v ON v.candidate_id=ca.id
-        GROUP BY c.organizer_id, UPPER(COALESCE(v.currency, 'XOF'))
+        LEFT JOIN vote_transactions v ON v.competition_id=c.id
+        GROUP BY c.organizer_id, UPPER(c.currency)
       ), withdrawal_totals AS (
         SELECT organizer_id, UPPER(currency) AS currency,
           COALESCE(SUM(amount) FILTER (WHERE status='pending'),0)::numeric(18,2) AS pending_withdrawals,
@@ -1893,10 +1842,8 @@ app.post('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
                       WHERE w.organizer_id=$1 AND w.currency=$2
                         AND w.status IN ('pending','approved')),0) AS available
         FROM vote_transactions v
-        JOIN candidates ca ON ca.id=v.candidate_id
-        JOIN categories cat ON cat.id=ca.category_id
-        JOIN competitions c ON c.id=cat.competition_id
-        WHERE c.organizer_id=$1 AND UPPER(v.currency)=$2
+        JOIN competitions c ON c.id=v.competition_id
+        WHERE c.organizer_id=$1 AND UPPER(c.currency)=$2
       `, [req.user.id, currency]);
       const available = Number(balance.rows[0]?.available || 0);
       if (amount > available) {
@@ -1914,99 +1861,6 @@ app.post('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
       await client.query('ROLLBACK').catch(() => {});
       throw error;
     } finally { client.release(); }
-  })
-);
-
-// ADMIN : ajustement des chiffres affichés dans le tableau de bord organisateur.
-// Ces valeurs sont des surcharges de présentation : aucune transaction, vote ou demande
-// de retrait n'est modifiée par ces routes.
-app.get('/api/admin/organizer-dashboard-adjustments', authenticate, allowRoles('admin'),
-  asyncHandler(async (req, res) => {
-    const result = await pool.query(`
-      WITH currencies AS (
-        SELECT cp.organizer_id, UPPER(v.currency) AS currency
-        FROM competitions cp
-        JOIN categories cat ON cat.competition_id = cp.id
-        JOIN candidates ca ON ca.category_id = cat.id
-        JOIN vote_transactions v ON v.candidate_id = ca.id
-        UNION
-        SELECT organizer_id, UPPER(currency) AS currency FROM organizer_withdrawals
-        UNION
-        SELECT organizer_id, UPPER(currency) AS currency FROM organizer_dashboard_adjustments
-      )
-      SELECT u.id AS organizer_id, u.full_name AS organizer_name, u.email AS organizer_email,
-        COALESCE(c.currency, 'XOF') AS currency,
-        a.gross_amount, a.total_votes, a.confirmed_transactions, a.available_amount,
-        a.pending_amount, a.pending_withdrawals, a.reason, a.updated_at
-      FROM users u
-      LEFT JOIN currencies c ON c.organizer_id=u.id
-      LEFT JOIN organizer_dashboard_adjustments a
-        ON a.organizer_id=u.id AND a.currency=c.currency
-      WHERE u.role='organizer'
-      ORDER BY u.full_name, currency
-    `);
-    res.json({ adjustments: result.rows });
-  })
-);
-
-app.put('/api/admin/organizer-dashboard-adjustments/:organizerId', authenticate, allowRoles('admin'),
-  asyncHandler(async (req, res) => {
-    if (!validId(req.params.organizerId)) return res.status(400).json({ error: 'Organisateur invalide.' });
-    const organizerId = req.params.organizerId;
-    const currency = clean(req.body.currency || 'XOF').toUpperCase();
-    const reason = clean(req.body.reason);
-    if (!/^[A-Z]{3,10}$/.test(currency) || reason.length < 3 || reason.length > 500) {
-      return res.status(400).json({ error: 'Devise ou motif invalide (3 à 500 caractères).' });
-    }
-    const fields = ['gross_amount','total_votes','confirmed_transactions','available_amount','pending_amount','pending_withdrawals'];
-    const values = {};
-    for (const field of fields) {
-      const raw = req.body[field];
-      if (raw === '' || raw === null || raw === undefined) { values[field] = null; continue; }
-      const n = Number(raw);
-      if (!Number.isFinite(n) || n < 0 || (['total_votes','confirmed_transactions'].includes(field) && !Number.isInteger(n))) {
-        return res.status(400).json({ error: `Valeur invalide pour ${field}.` });
-      }
-      values[field] = n;
-    }
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const user = await client.query("SELECT id FROM users WHERE id=$1 AND role='organizer' FOR UPDATE", [organizerId]);
-      if (!user.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Organisateur introuvable.' }); }
-      const previous = await client.query(`SELECT gross_amount,total_votes,confirmed_transactions,available_amount,pending_amount,pending_withdrawals
-        FROM organizer_dashboard_adjustments WHERE organizer_id=$1 AND currency=$2 FOR UPDATE`, [organizerId,currency]);
-      const before = previous.rows[0] || {};
-      const saved = await client.query(`
-        INSERT INTO organizer_dashboard_adjustments
-          (organizer_id,currency,gross_amount,total_votes,confirmed_transactions,available_amount,pending_amount,pending_withdrawals,updated_by,reason,updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
-        ON CONFLICT (organizer_id,currency) DO UPDATE SET
-          gross_amount=EXCLUDED.gross_amount,total_votes=EXCLUDED.total_votes,
-          confirmed_transactions=EXCLUDED.confirmed_transactions,available_amount=EXCLUDED.available_amount,
-          pending_amount=EXCLUDED.pending_amount,pending_withdrawals=EXCLUDED.pending_withdrawals,
-          updated_by=EXCLUDED.updated_by,reason=EXCLUDED.reason,updated_at=NOW()
-        RETURNING *`, [organizerId,currency,values.gross_amount,values.total_votes,values.confirmed_transactions,values.available_amount,values.pending_amount,values.pending_withdrawals,req.user.id,reason]);
-      await client.query(`INSERT INTO organizer_dashboard_adjustment_history
-        (organizer_id,currency,before_values,after_values,reason,admin_id)
-        VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6)`,
-        [organizerId,currency,JSON.stringify(before),JSON.stringify(saved.rows[0]),reason,req.user.id]);
-      await client.query('COMMIT');
-      res.json({ message: 'Tableau de bord ajusté. Les transactions réelles restent inchangées.', adjustment: saved.rows[0] });
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally { client.release(); }
-  })
-);
-
-app.get('/api/admin/organizer-dashboard-adjustments/:organizerId/history', authenticate, allowRoles('admin'),
-  asyncHandler(async (req, res) => {
-    if (!validId(req.params.organizerId)) return res.status(400).json({ error: 'Organisateur invalide.' });
-    const result = await pool.query(`SELECT h.*, u.full_name AS admin_name
-      FROM organizer_dashboard_adjustment_history h LEFT JOIN users u ON u.id=h.admin_id
-      WHERE h.organizer_id=$1 ORDER BY h.created_at DESC LIMIT 100`, [req.params.organizerId]);
-    res.json({ history: result.rows });
   })
 );
 
