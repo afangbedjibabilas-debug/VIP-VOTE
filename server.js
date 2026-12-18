@@ -881,6 +881,31 @@ async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS idx_withdrawals_status_date
       ON organizer_withdrawals(status, created_at);
 
+    -- Ajustements d'affichage financier administratifs, séparés des paiements/votes.
+    CREATE TABLE IF NOT EXISTS organizer_dashboard_adjustments (
+      organizer_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      currency VARCHAR(10) NOT NULL,
+      available_override NUMERIC(18,2),
+      pending_withdrawals_override NUMERIC(18,2),
+      approved_withdrawals_override NUMERIC(18,2),
+      updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (organizer_id, currency)
+    );
+    CREATE TABLE IF NOT EXISTS organizer_dashboard_adjustment_history (
+      id BIGSERIAL PRIMARY KEY,
+      organizer_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      currency VARCHAR(10) NOT NULL,
+      available_before NUMERIC(18,2), available_after NUMERIC(18,2),
+      pending_before NUMERIC(18,2), pending_after NUMERIC(18,2),
+      approved_before NUMERIC(18,2), approved_after NUMERIC(18,2),
+      reason TEXT NOT NULL,
+      admin_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_dashboard_adjustment_history
+      ON organizer_dashboard_adjustment_history(organizer_id, currency, created_at DESC);
+
     CREATE INDEX IF NOT EXISTS idx_competitions_status
       ON competitions(status);
     CREATE INDEX IF NOT EXISTS idx_competitions_organizer
@@ -1748,9 +1773,14 @@ app.get('/api/organizer/dashboard', authenticate,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2)
           AS pending_gross_amount,
         ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0) * 0.80, 2)::numeric(18,2)
-          AS pending_amount
+          AS pending_amount,
+        MAX(a.available_override) AS available_override,
+        MAX(a.pending_withdrawals_override) AS pending_withdrawals_override,
+        MAX(a.approved_withdrawals_override) AS approved_withdrawals_override
       FROM competitions c
       LEFT JOIN vote_transactions v ON v.competition_id = c.id
+      LEFT JOIN organizer_dashboard_adjustments a
+        ON a.organizer_id = c.organizer_id AND UPPER(a.currency) = UPPER(c.currency)
       WHERE ($1 = 'admin' OR c.organizer_id = $2)
       GROUP BY c.id
       ORDER BY c.created_at DESC
@@ -1791,15 +1821,84 @@ app.get('/api/admin/organizer-balances', authenticate, allowRoles('admin'),
         COALESCE(w.pending_withdrawals,0)::numeric(18,2) AS pending_withdrawals,
         COALESCE(w.approved_withdrawals,0)::numeric(18,2) AS approved_withdrawals,
         GREATEST(ROUND(COALESCE(r.gross_amount,0)*0.80,2)
-          - COALESCE(w.pending_withdrawals,0) - COALESCE(w.approved_withdrawals,0),0)::numeric(18,2) AS available_amount,
-        ROUND(COALESCE(r.pending_gross_amount,0)*0.80,2)::numeric(18,2) AS pending_organizer_share
+          - COALESCE(w.pending_withdrawals,0) - COALESCE(w.approved_withdrawals,0),0)::numeric(18,2) AS calculated_available_amount,
+        ROUND(COALESCE(r.pending_gross_amount,0)*0.80,2)::numeric(18,2) AS pending_organizer_share,
+        a.available_override, a.pending_withdrawals_override, a.approved_withdrawals_override,
+        COALESCE(a.available_override, GREATEST(ROUND(COALESCE(r.gross_amount,0)*0.80,2)
+          - COALESCE(w.pending_withdrawals,0) - COALESCE(w.approved_withdrawals,0),0))::numeric(18,2) AS available_amount
       FROM users u
       LEFT JOIN organizer_revenue r ON r.organizer_id=u.id
       LEFT JOIN withdrawal_totals w ON w.organizer_id=u.id AND (r.currency IS NULL OR w.currency=r.currency)
+      LEFT JOIN organizer_dashboard_adjustments a ON a.organizer_id=u.id
+        AND a.currency=COALESCE(r.currency,w.currency,'XOF')
       WHERE u.role='organizer'
       ORDER BY u.full_name, currency
     `);
     res.json({ organizers: result.rows });
+  })
+);
+
+
+// ADMIN : modifier les montants financiers affichés sans altérer les paiements réels.
+app.patch('/api/admin/organizer-balances/:organizerId', authenticate, allowRoles('admin'),
+  asyncHandler(async (req, res) => {
+    const organizerId = String(req.params.organizerId || '');
+    const currency = clean(req.body.currency || 'XOF').toUpperCase();
+    const reason = clean(req.body.reason);
+    if (!validId(organizerId) || !/^[A-Z]{3,10}$/.test(currency))
+      return res.status(400).json({ error: 'Organisateur ou devise invalide.' });
+    if (reason.length < 3 || reason.length > 500)
+      return res.status(400).json({ error: 'Veuillez indiquer un motif (3 à 500 caractères).' });
+    const fields = ['available_override','pending_withdrawals_override','approved_withdrawals_override'];
+    const values = {};
+    for (const field of fields) {
+      const raw = req.body[field];
+      if (raw === null || raw === '') values[field] = null;
+      else {
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n < 0 || n > 9999999999999999)
+          return res.status(400).json({ error: 'Tous les montants doivent être des nombres positifs valides.' });
+        values[field] = Math.round(n * 100) / 100;
+      }
+    }
+    const owner = await pool.query("SELECT id FROM users WHERE id=$1 AND role='organizer'", [organizerId]);
+    if (!owner.rows.length) return res.status(404).json({ error: 'Organisateur introuvable.' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const previous = await client.query(`SELECT * FROM organizer_dashboard_adjustments
+        WHERE organizer_id=$1 AND currency=$2 FOR UPDATE`, [organizerId, currency]);
+      const before = previous.rows[0] || {};
+      const saved = await client.query(`INSERT INTO organizer_dashboard_adjustments
+        (organizer_id,currency,available_override,pending_withdrawals_override,approved_withdrawals_override,updated_by,updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,NOW())
+        ON CONFLICT (organizer_id,currency) DO UPDATE SET
+          available_override=EXCLUDED.available_override,
+          pending_withdrawals_override=EXCLUDED.pending_withdrawals_override,
+          approved_withdrawals_override=EXCLUDED.approved_withdrawals_override,
+          updated_by=EXCLUDED.updated_by,updated_at=NOW()
+        RETURNING *`, [organizerId,currency,values.available_override,values.pending_withdrawals_override,values.approved_withdrawals_override,req.user.id]);
+      await client.query(`INSERT INTO organizer_dashboard_adjustment_history
+        (organizer_id,currency,available_before,available_after,pending_before,pending_after,approved_before,approved_after,reason,admin_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [
+          organizerId,currency,before.available_override ?? null,values.available_override,
+          before.pending_withdrawals_override ?? null,values.pending_withdrawals_override,
+          before.approved_withdrawals_override ?? null,values.approved_withdrawals_override,reason,req.user.id
+        ]);
+      await client.query('COMMIT');
+      res.json({ message: 'Tableau de bord organisateur mis à jour.', adjustment: saved.rows[0] });
+    } catch (error) { await client.query('ROLLBACK').catch(()=>{}); throw error; }
+    finally { client.release(); }
+  })
+);
+
+app.get('/api/admin/organizer-adjustment-history', authenticate, allowRoles('admin'),
+  asyncHandler(async (req,res) => {
+    const result = await pool.query(`SELECT h.*,u.full_name AS organizer_name,a.full_name AS admin_name
+      FROM organizer_dashboard_adjustment_history h
+      JOIN users u ON u.id=h.organizer_id LEFT JOIN users a ON a.id=h.admin_id
+      ORDER BY h.created_at DESC LIMIT 200`);
+    res.json({ history: result.rows });
   })
 );
 
