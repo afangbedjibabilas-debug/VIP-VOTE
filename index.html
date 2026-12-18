@@ -1097,9 +1097,8 @@ async function submitVote(candidateId, price, currency){
      const confirmButton=actionBox.querySelector(".monerails-confirm-button");
      if(confirmButton){
       confirmButton.addEventListener("click",()=>{
-    
-    if(typeof window.authorizeMonerailsVot
-          if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
+       if(typeof window.authorizeMonerailsVot
+        if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
   }
   if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
@@ -2212,5 +2211,4 @@ document.getElementById("ticketEventForm")?.addEventListener("submit",async e=>{
 </body>
 </html>
   
-
-         
+     
