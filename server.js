@@ -1720,7 +1720,7 @@ app.get('/api/organizer/competitions', authenticate,
 
 // STATISTIQUES FINANCIÈRES DE L'ORGANISATEUR
 // Calcul automatique à partir des transactions SASPAY :
-// - confirmed : revenus encaissés, votes validés et solde organisateur disponible (80 %)
+// - confirmed : revenus encaissés, votes validés et solde organisateur disponible (78 %)
 // - pending : estimation de la part organisateur en attente de confirmation de paiement
 // Aucun paiement pending/failed/refunded ne crédite les votes ni le disponible.
 app.get('/api/organizer/dashboard', authenticate,
@@ -1738,7 +1738,7 @@ app.get('/api/organizer/dashboard', authenticate,
           AS total_votes,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2)
           AS gross_amount,
-        GREATEST(ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)
+        GREATEST(ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.78, 2)
           - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
                       WHERE w.organizer_id=c.organizer_id AND w.currency=UPPER(c.currency)
                         AND w.status IN ('pending','approved')),0),0)::numeric(18,2)
@@ -1747,7 +1747,7 @@ app.get('/api/organizer/dashboard', authenticate,
           AS pending_transactions,
         COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2)
           AS pending_gross_amount,
-        ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0) * 0.80, 2)::numeric(18,2)
+        ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0) * 0.78, 2)::numeric(18,2)
           AS pending_amount
       FROM competitions c
       LEFT JOIN vote_transactions v ON v.competition_id = c.id
@@ -1786,13 +1786,13 @@ app.get('/api/admin/organizer-balances', authenticate, allowRoles('admin'),
         COALESCE(r.confirmed_transactions,0)::int AS confirmed_transactions,
         COALESCE(r.total_votes,0)::bigint AS total_votes,
         COALESCE(r.gross_amount,0)::numeric(18,2) AS gross_amount,
-        ROUND(COALESCE(r.gross_amount,0)*0.20,2)::numeric(18,2) AS platform_commission,
-        ROUND(COALESCE(r.gross_amount,0)*0.80,2)::numeric(18,2) AS organizer_share,
+        ROUND(COALESCE(r.gross_amount,0)*0.22,2)::numeric(18,2) AS platform_commission,
+        ROUND(COALESCE(r.gross_amount,0)*0.78,2)::numeric(18,2) AS organizer_share,
         COALESCE(w.pending_withdrawals,0)::numeric(18,2) AS pending_withdrawals,
         COALESCE(w.approved_withdrawals,0)::numeric(18,2) AS approved_withdrawals,
-        GREATEST(ROUND(COALESCE(r.gross_amount,0)*0.80,2)
+        GREATEST(ROUND(COALESCE(r.gross_amount,0)*0.78,2)
           - COALESCE(w.pending_withdrawals,0) - COALESCE(w.approved_withdrawals,0),0)::numeric(18,2) AS available_amount,
-        ROUND(COALESCE(r.pending_gross_amount,0)*0.80,2)::numeric(18,2) AS pending_organizer_share
+        ROUND(COALESCE(r.pending_gross_amount,0)*0.78,2)::numeric(18,2) AS pending_organizer_share
       FROM users u
       LEFT JOIN organizer_revenue r ON r.organizer_id=u.id
       LEFT JOIN withdrawal_totals w ON w.organizer_id=u.id AND (r.currency IS NULL OR w.currency=r.currency)
@@ -1837,7 +1837,7 @@ app.post('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
       // Sérialise les demandes de retrait d'un même organisateur.
       await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [req.user.id]);
       const balance = await client.query(`
-        SELECT ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)*0.80,2)
+        SELECT ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status='confirmed'),0)*0.78,2)
           - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
                       WHERE w.organizer_id=$1 AND w.currency=$2
                         AND w.status IN ('pending','approved')),0) AS available
