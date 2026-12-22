@@ -461,7 +461,7 @@ header .headerbtn{color:#17345f}
   </div>
   <div class="card">
    <h3>Soldes disponibles des organisateurs</h3>
-   <p class="small muted">Vue administrateur des revenus confirmés, de la commission VOTIFY de 22 %, de la part organisateur de 78 % et du solde disponible après prise en compte des retraits en attente et approuvés.</p>
+   <p class="small muted">Vue administrateur des revenus confirmés, de la commission VOTIFY de 20 %, de la part organisateur de 80 % et du solde disponible après prise en compte des retraits en attente et approuvés.</p>
    <button class="btn secondary" onclick="loadAdminOrganizerBalances()">Actualiser les soldes</button>
    <div id="adminOrganizerBalances" class="tablewrap">Chargement...</div>
   </div>
@@ -1351,7 +1351,7 @@ async function loadAdminOrganizerBalances(){
   const rows=Array.isArray(r.organizers)?r.organizers:[];
   box.innerHTML=rows.length?`<table><thead><tr>
    <th>Organisateur</th><th>Pays</th><th>Devise</th><th>Revenus confirmés</th>
-   <th>Commission VOTIFY (22 %)</th><th>Part organisateur (78 %)</th>
+   <th>Commission VOTIFY (20 %)</th><th>Part organisateur (80 %)</th>
    <th>Retraits en attente</th><th>Retraits approuvés</th><th>Solde disponible</th>
   </tr></thead><tbody>${rows.map(o=>`<tr>
    <td><strong>${esc(o.organizer_name||"Organisateur")}</strong><br><span class="muted">${esc(o.organizer_email||"")}</span></td>
