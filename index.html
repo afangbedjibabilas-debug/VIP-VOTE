@@ -1656,6 +1656,7 @@ async function manageCompetition(id){
    <p>${esc(candidate.biography||"Aucune biographie")}</p>
    <div class="actions">
     <button type="button" class="btn secondary" onclick="openCandidateEditor('${esc(candidate.id)}')">Modifier le candidat</button>
+    <button type="button" class="btn red" onclick="deleteOrganizerCandidate('${esc(candidate.id)}','${esc(candidate.name)}')">Supprimer le candidat</button>
     <button type="button" class="btn secondary" onclick="copyCandidateLink('${esc(c.id)}','${esc(candidate.id)}','${esc(candidate.name)}')">Copier le lien personnel</button>
    </div>
    <div id="candidate-editor-${esc(candidate.id)}"></div>
@@ -1783,6 +1784,19 @@ async function manageCompetition(id){
   });
   await loadOrganizerJuryPoints(id);
  }catch(err){box.innerHTML=`<div class="notice error">${esc(err.message)}</div>`}
+}
+
+async function deleteOrganizerCandidate(candidateId, candidateName){
+ const name=String(candidateName||"ce candidat");
+ if(!confirm(`Voulez-vous vraiment supprimer « ${name} » ? Cette action est définitive.`))return;
+ try{
+  await api("/api/candidates/"+encodeURIComponent(candidateId),{method:"DELETE"});
+  message("Candidat supprimé avec succès.");
+  await manageCompetition(candidateEditCompetitionId);
+  await loadCompetitions();
+ }catch(err){
+  message(err.message||"Impossible de supprimer ce candidat.",true);
+ }
 }
 
 async function openCandidateEditor(candidateId){
