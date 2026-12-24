@@ -1098,15 +1098,7 @@ async function submitVote(candidateId, price, currency){
        if(typeof window.authorizeMonerailsVote==="function"){
         window.authorizeMonerailsVote(String(voteId),String(candidateId));
        }else{
-        message("La fonction de validation du paiement n'est pas chargée. Actualisez la page.",true);
-       }
-      });
-     }
-    }
-    const amountText=Number(result.amount_gnf||0).toLocaleString("fr-FR")+" GNF";
-    message(requiresOtp
-     ? "Demande créée : "+amountText+". Obtenez votre code de validation puis saisissez-le ci-dessous."
-     : "Demande créée : "+amountText+". Suivez les instructions Monerails et validez sur votre téléphone.");
+        : "Demande créée : "+amountText+". Suivez les instructions Monerails et validez sur votre téléphone.");
    }else{
     message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
    }
@@ -1295,7 +1287,9 @@ async function loadOrganizerDashboard(){
    totals.votes+=Number(c.total_votes||0);
    totals.transactions+=Number(c.confirmed_transactions||0);
    add(totals.revenue,currency,c.gross_amount);
-   add(totals.available,currency,c.available_amount);
+  });
+  (Array.isArray(data.balances)?data.balances:[]).forEach(balance=>{
+   add(totals.available,balance.currency,balance.available_amount);
   });
   withdrawals.filter(w=>w.status==="pending").forEach(w=>{
    add(totals.pendingWithdrawals,w.currency,w.amount);
@@ -1309,7 +1303,7 @@ async function loadOrganizerDashboard(){
    <div class="organizer-kpi pending"><small>RETRAITS EN ATTENTE DE VALIDATION</small>${moneyLines(totals.pendingWithdrawals)}<div class="organizer-currency-line">${totals.pendingWithdrawalCount.toLocaleString("fr-FR")} demande(s) en attente</div></div>`;
   const currencySelect=document.getElementById("withdrawalCurrency");
   if(currencySelect){const currencies=[...new Set(rows.map(c=>String(c.currency||"XOF").toUpperCase()))];currencySelect.innerHTML=currencies.map(cur=>`<option value="${esc(cur)}">${esc(cur)}</option>`).join("")||'<option value="XOF">XOF</option>';}
-  table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Disponible</th></tr></thead><tbody>${rows.map(c=>{
+  table.innerHTML=rows.length?`<table class="organizer-table"><thead><tr><th>Compétition</th><th>Statut</th><th>Votes confirmés</th><th>Revenus totaux</th><th>Part organisateur (80 %)</th></tr></thead><tbody>${rows.map(c=>{
    const cur=String(c.currency||"XOF").toUpperCase();
    return `<tr><td><strong>${esc(c.title)}</strong></td><td>${esc(c.status)}</td><td>${Number(c.total_votes||0).toLocaleString("fr-FR")}</td><td>${money(c.gross_amount,cur)}</td><td><strong>${money(c.available_amount,cur)}</strong></td></tr>`;
   }).join("")}</tbody></table>`:"<p>Aucune compétition n'est encore associée à votre compte.</p>";
@@ -2211,3 +2205,4 @@ document.getElementById("ticketEventForm")?.addEventListener("submit",async e=>{
 </body>
 </html>
   
+    
