@@ -2151,25 +2151,59 @@ app.patch('/api/candidates/:id', authenticate,
 app.delete('/api/candidates/:id', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
-    const candidate = await getCandidate(req.params.id);
-    if (!candidate) return res.status(404).json({ error: 'Candidat introuvable' });
-
-    const comp = await canManageCompetition(req, candidate.competition_id);
-    if (comp === false) return res.status(403).json({ error: 'Accès refusé' });
-
-    const votes = await pool.query(
-      'SELECT 1 FROM vote_transactions WHERE candidate_id = $1 LIMIT 1',
-      [req.params.id]
-    );
-
-    if (votes.rows.length) {
-      return res.status(409).json({
-        error: 'Candidat avec historique de votes : suppression refusée'
-      });
+    if (!validId(req.params.id)) {
+      return res.status(400).json({ error: 'Identifiant invalide' });
     }
 
-    await pool.query('DELETE FROM candidates WHERE id = $1', [req.params.id]);
-    res.json({ message: 'Candidat supprimé' });
+    const candidate = await getCandidate(req.params.id);
+    if (!candidate) {
+      return res.status(404).json({ error: 'Candidat introuvable' });
+    }
+
+    const comp = await canManageCompetition(req, candidate.competition_id);
+    if (comp === null) {
+      return res.status(404).json({ error: 'Compétition introuvable' });
+    }
+    if (comp === false) {
+      return res.status(403).json({ error: 'Accès refusé' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const locked = await client.query(
+        'SELECT id FROM candidates WHERE id = $1 FOR UPDATE',
+        [req.params.id]
+      );
+      if (!locked.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Candidat introuvable' });
+      }
+
+      // On conserve intégralement l'historique dès qu'une transaction de vote existe.
+      const votes = await client.query(
+        'SELECT 1 FROM vote_transactions WHERE candidate_id = $1 LIMIT 1',
+        [req.params.id]
+      );
+      if (votes.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'Ce candidat possède déjà un historique de votes et ne peut pas être supprimé.'
+        });
+      }
+
+      // Nettoyage des évaluations éventuelles avant la suppression du candidat.
+      await client.query('DELETE FROM jury_scores WHERE candidate_id = $1', [req.params.id]);
+      await client.query('DELETE FROM organizer_jury_points WHERE candidate_id = $1', [req.params.id]);
+      await client.query('DELETE FROM candidates WHERE id = $1', [req.params.id]);
+      await client.query('COMMIT');
+      return res.json({ message: 'Candidat supprimé avec succès.' });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   })
 );
 
