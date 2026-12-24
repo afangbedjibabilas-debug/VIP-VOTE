@@ -1719,44 +1719,88 @@ app.get('/api/organizer/competitions', authenticate,
 
 
 // STATISTIQUES FINANCIÈRES DE L'ORGANISATEUR
-// Calcul automatique à partir des transactions SASPAY :
-// - confirmed : revenus encaissés, votes validés et solde organisateur disponible (80 %)
-// - pending : estimation de la part organisateur en attente de confirmation de paiement
-// Aucun paiement pending/failed/refunded ne crédite les votes ni le disponible.
+// Les performances restent détaillées par compétition.
+// Le solde disponible est consolidé par organisateur ET par devise :
+// la part de chaque compétition est additionnée, puis les retraits sont déduits une seule fois.
+// Aucun paiement pending/failed/refunded ne crédite le solde disponible.
 app.get('/api/organizer/dashboard', authenticate,
   allowRoles('organizer', 'admin'),
   asyncHandler(async (req, res) => {
-    const result = await pool.query(`
-      SELECT
-        c.id,
-        c.title,
-        c.status,
-        c.currency,
-        COUNT(v.id) FILTER (WHERE v.status = 'confirmed')::int
-          AS confirmed_transactions,
-        COALESCE(SUM(v.quantity) FILTER (WHERE v.status = 'confirmed'), 0)::bigint
-          AS total_votes,
-        COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2)
-          AS gross_amount,
-        GREATEST(ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)
-          - COALESCE((SELECT SUM(w.amount) FROM organizer_withdrawals w
-                      WHERE w.organizer_id=c.organizer_id AND w.currency=UPPER(c.currency)
-                        AND w.status IN ('pending','approved')),0),0)::numeric(18,2)
-          AS available_amount,
-        COUNT(v.id) FILTER (WHERE v.status = 'pending')::int
-          AS pending_transactions,
-        COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2)
-          AS pending_gross_amount,
-        ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0) * 0.80, 2)::numeric(18,2)
-          AS pending_amount
-      FROM competitions c
-      LEFT JOIN vote_transactions v ON v.competition_id = c.id
-      WHERE ($1 = 'admin' OR c.organizer_id = $2)
-      GROUP BY c.id
-      ORDER BY c.created_at DESC
-    `, [req.user.role, req.user.id]);
+    const [competitionsResult, balancesResult] = await Promise.all([
+      pool.query(`
+        SELECT
+          c.id,
+          c.organizer_id,
+          c.title,
+          c.status,
+          UPPER(COALESCE(c.currency, 'XOF')) AS currency,
+          COUNT(v.id) FILTER (WHERE v.status = 'confirmed')::int
+            AS confirmed_transactions,
+          COALESCE(SUM(v.quantity) FILTER (WHERE v.status = 'confirmed'), 0)::bigint
+            AS total_votes,
+          COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2)
+            AS gross_amount,
+          ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0) * 0.80, 2)::numeric(18,2)
+            AS available_amount,
+          COUNT(v.id) FILTER (WHERE v.status = 'pending')::int
+            AS pending_transactions,
+          COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2)
+            AS pending_gross_amount,
+          ROUND(COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0) * 0.80, 2)::numeric(18,2)
+            AS pending_amount
+        FROM competitions c
+        LEFT JOIN vote_transactions v ON v.competition_id = c.id
+        WHERE ($1 = 'admin' OR c.organizer_id = $2)
+        GROUP BY c.id
+        ORDER BY c.created_at DESC
+      `, [req.user.role, req.user.id]),
+      pool.query(`
+        WITH organizer_revenue AS (
+          SELECT
+            c.organizer_id,
+            UPPER(COALESCE(c.currency, 'XOF')) AS currency,
+            COUNT(v.id) FILTER (WHERE v.status = 'confirmed')::int AS confirmed_transactions,
+            COALESCE(SUM(v.quantity) FILTER (WHERE v.status = 'confirmed'), 0)::bigint AS total_votes,
+            COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'confirmed'), 0)::numeric(18,2) AS gross_amount,
+            COALESCE(SUM(v.amount) FILTER (WHERE v.status = 'pending'), 0)::numeric(18,2) AS pending_gross_amount
+          FROM competitions c
+          LEFT JOIN vote_transactions v ON v.competition_id = c.id
+          WHERE ($1 = 'admin' OR c.organizer_id = $2)
+          GROUP BY c.organizer_id, UPPER(COALESCE(c.currency, 'XOF'))
+        ),
+        withdrawal_totals AS (
+          SELECT
+            organizer_id,
+            UPPER(currency) AS currency,
+            COALESCE(SUM(amount) FILTER (WHERE status IN ('pending','approved')), 0)::numeric(18,2) AS deducted_withdrawals
+          FROM organizer_withdrawals
+          GROUP BY organizer_id, UPPER(currency)
+        )
+        SELECT
+          r.organizer_id,
+          r.currency,
+          r.confirmed_transactions,
+          r.total_votes,
+          r.gross_amount,
+          ROUND(r.gross_amount * 0.20, 2)::numeric(18,2) AS platform_commission,
+          ROUND(r.gross_amount * 0.80, 2)::numeric(18,2) AS organizer_share,
+          COALESCE(w.deducted_withdrawals, 0)::numeric(18,2) AS deducted_withdrawals,
+          GREATEST(
+            ROUND(r.gross_amount * 0.80, 2) - COALESCE(w.deducted_withdrawals, 0),
+            0
+          )::numeric(18,2) AS available_amount,
+          ROUND(r.pending_gross_amount * 0.80, 2)::numeric(18,2) AS pending_amount
+        FROM organizer_revenue r
+        LEFT JOIN withdrawal_totals w
+          ON w.organizer_id = r.organizer_id AND w.currency = r.currency
+        ORDER BY r.organizer_id, r.currency
+      `, [req.user.role, req.user.id])
+    ]);
 
-    res.json({ competitions: result.rows });
+    res.json({
+      competitions: competitionsResult.rows,
+      balances: balancesResult.rows
+    });
   })
 );
 
