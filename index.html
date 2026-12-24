@@ -545,12 +545,12 @@ header .headerbtn{color:#17345f}
 </footer>
 <nav class="bottom-nav" aria-label="Navigation principa
 le">
- <button class="bottom-nav-item active" data-page="home" onclick="page('home')"><span class="nav-icon">⌂</span><span>Accueil</span></button>
- <button class="bottom-nav-item" data-page="competitions" onclick="page('competitions')"><span class="nav-icon">▣</span><span>Événements</span></button>
- <button class="bottom-nav-item" data-page="results" onclick="page('results')"><span class="nav-icon">🏆</span><span>Résultats</span></button>
- <button class="bottom-nav-item" data-page="account" onclick="page('account')"><span class="nav-icon">♙</span><span>Mon compte</span></button>
- <button id="organizerButton" class="bottom-nav-item" data-page="organizer" onclick="page('organizer')"><span class="nav-icon">▤</span><span id="organizerNavLabel">Organisateur</span></button>
- <button id="adminButton" class="bottom-nav-item hidden" data-page="admin" onclick="page('admin')"><span class="nav-icon">⚙</span><span>Admin</span></button>
+ <button class="bottom-nav-item active" data-page="home" type="button"><span class="nav-icon">⌂</span><span>Accueil</span></button>
+ <button class="bottom-nav-item" data-page="competitions" type="button"><span class="nav-icon">▣</span><span>Événements</span></button>
+ <button class="bottom-nav-item" data-page="results" type="button"><span class="nav-icon">🏆</span><span>Résultats</span></button>
+ <button class="bottom-nav-item" data-page="account" type="button"><span class="nav-icon">♙</span><span>Mon compte</span></button>
+ <button id="organizerButton" class="bottom-nav-item" data-page="organizer" type="button"><span class="nav-icon">▤</span><span id="organizerNavLabel">Organisateur</span></button>
+ <button id="adminButton" class="bottom-nav-item hidden" data-page="admin" type="button"><span class="nav-icon">⚙</span><span>Admin</span></button>
 </nav>
 <div id="toast"></div>
 
@@ -611,6 +611,9 @@ function page(name){
  document.querySelectorAll("main section").forEach(s=>s.classList.add("hidden"));
  const el=document.getElementById(name);
  if(el)el.classList.remove("hidden");
+ document.querySelectorAll(".bottom-nav-item[data-page]").forEach(button=>{
+  button.classList.toggle("active",button.dataset.page===name);
+ });
  window.scrollTo(0,0);
  if(name==="home"||name==="competitions")loadCompetitions();
  if(name==="results")loadResults();
@@ -620,6 +623,14 @@ function page(name){
  if(name==="gofundme")loadFundraising();
  if(name==="billetterie")loadTicketing();
 }
+// Expose la navigation et lie les onglets sans dépendre des attributs onclick inline.
+window.page=page;
+document.querySelectorAll(".bottom-nav-item[data-page]").forEach(button=>{
+ button.addEventListener("click",event=>{
+  event.preventDefault();
+  page(button.dataset.page);
+ });
+});
 
 function updateHeader(){
  const box=document.getElementById("headerAccount");
@@ -1098,7 +1109,13 @@ async function submitVote(candidateId, price, currency){
        if(typeof window.authorizeMonerailsVote==="function"){
         window.authorizeMonerailsVote(String(voteId),String(candidateId));
        }else{
-           message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
+        message("La validation du code Monerails n’est pas disponible. Veuillez actualiser la page puis réessayer.",true);
+       }
+      });
+     }
+    }
+   }else{
+    message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
    }
    if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
