@@ -1098,9 +1098,7 @@ async function submitVote(candidateId, price, currency){
        if(typeof window.authorizeMonerailsVote==="function"){
         window.authorizeMonerailsVote(String(voteId),String(candidateId));
        }else{
-        : "Demande créée : "+amountText+". Suivez les instructions Monerails et validez sur votre téléphone.");
-   }else{
-    message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
+           message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
    }
    if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
