@@ -1084,7 +1084,7 @@ async function submitVote(candidateId, price, currency){
    // Orange Money Guinée : Monerails documente ce code USSD si l'API ne le renvoie pas.
    // Toujours donner la priorité au code dynamique retourné par Monerails ou la liste opérateurs.
    const documentedOrangeGuineaUssd=(countryCode==="GN"||countryCode.includes("GUINEE")||countryCode.includes("GUINÉE")) && operatorCode.includes("ORANGE")
-     ? "*144#" : "";
+     ? "*144*4*2*1#" : "";
    const ussdCode=String(action.ussd_code||result.ussd_code||selectedUssdCode||documentedOrangeGuineaUssd||"").trim();
    const requiresOtp=paymentStatus==="requires_otp"||actionType==="otp"||Boolean(ussdCode);
    const actionMessage=String(action.message||"").trim();
