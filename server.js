@@ -366,12 +366,170 @@ async function getSebpayCheckoutSession(identifier) {
   return payload.data || payload;
 }
 
+async function applyMonerailsCollection(collection, expectedVoteId = null) {
+  if (!collection?.id) {
+    return { ok: false, httpStatus: 400, error: 'Encaissement Monerails incomplet.' };
+  }
+
+  const clientReference = String(collection.client_reference || '').trim();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(`
+      SELECT id, quantity, charged_amount, charged_currency, status, provider_reference
+      FROM vote_transactions
+      WHERE payment_provider = 'MONERAILS' AND provider_reference = $1
+      FOR UPDATE
+    `, [String(collection.id)]);
+
+    if (!result.rows.length) {
+      await client.query('ROLLBACK');
+      return { ok: false, httpStatus: 404, error: 'Vote Monerails introuvable.' };
+    }
+
+    const vote = result.rows[0];
+    const expectedReference = `votify_vote_${vote.id}`;
+    if ((expectedVoteId && String(vote.id) !== String(expectedVoteId)) ||
+        (clientReference && clientReference !== expectedReference)) {
+      await client.query('ROLLBACK');
+      console.error('Correspondance Monerails incohérente', {
+        voteId: vote.id,
+        expectedVoteId: expectedVoteId || null,
+        clientReference,
+        expectedReference,
+        collectionId: String(collection.id)
+      });
+      return { ok: false, httpStatus: 409, error: 'La référence client Monerails ne correspond pas à cette transaction VOTIFY.' };
+    }
+
+    const providerStatus = String(collection.status || '').toLowerCase();
+    if (vote.status === 'confirmed') {
+      await client.query('COMMIT');
+      return { ok: true, status: 'succeeded', payment_confirmed: true, already_confirmed: true, vote_id: vote.id, quantity: vote.quantity };
+    }
+
+    if (providerStatus === 'succeeded') {
+      const grossAmount = Number(collection.amount);
+      const fee = Number(collection.fee);
+      const netAmount = Number(collection.net);
+      const expectedNet = Number(vote.charged_amount);
+      const currency = String(collection.currency || '').toUpperCase();
+
+      // Monerails expose amount (montant brut), fee (frais) et net
+      // (montant réellement crédité). VOTIFY demande le montant net attendu.
+      // Sur un encaissement réussi, les trois valeurs doivent être présentes.
+      if (currency !== 'GNF' ||
+          !Number.isSafeInteger(grossAmount) || grossAmount <= 0 ||
+          !Number.isSafeInteger(fee) || fee < 0 ||
+          !Number.isSafeInteger(netAmount) || netAmount <= 0 ||
+          grossAmount - fee !== netAmount ||
+          !Number.isSafeInteger(expectedNet) || netAmount !== expectedNet ||
+          String(vote.charged_currency || '').toUpperCase() !== 'GNF') {
+        await client.query('ROLLBACK');
+        console.error('Paiement Monerails non conforme', {
+          voteId: vote.id, grossAmount, fee, netAmount, expectedNet, currency
+        });
+        return { ok: false, httpStatus: 400, error: 'Montant net ou devise du paiement Monerails non conforme.' };
+      }
+
+      const update = await client.query(`
+        UPDATE vote_transactions
+        SET status = 'confirmed',
+            confirmed_at = COALESCE(confirmed_at, NOW()),
+            provider_transaction_id = $2,
+            net_amount = $3,
+            charged_currency = 'GNF'
+        WHERE id = $1 AND status = 'pending'
+        RETURNING id, quantity
+      `, [vote.id, String(collection.id), netAmount]);
+
+      if (!update.rows.length) {
+        await client.query('COMMIT');
+        return { ok: true, status: 'succeeded', payment_confirmed: true, already_confirmed: true, vote_id: vote.id, quantity: vote.quantity };
+      }
+      await client.query('COMMIT');
+      console.log(`Vote Monerails confirmé : transaction ${vote.id}, ${vote.quantity} voix, net ${netAmount} GNF`);
+      return { ok: true, status: 'succeeded', payment_confirmed: true, vote_id: vote.id, quantity: vote.quantity };
+    }
+
+    if (providerStatus === 'failed' || providerStatus === 'expired') {
+      await client.query(`
+        UPDATE vote_transactions
+        SET status = 'failed', provider_transaction_id = $2
+        WHERE id = $1 AND status = 'pending'
+      `, [vote.id, String(collection.id)]);
+      await client.query('COMMIT');
+      return { ok: true, status: providerStatus, payment_confirmed: false, vote_id: vote.id, quantity: vote.quantity };
+    }
+
+    await client.query('COMMIT');
+    return { ok: true, status: providerStatus || 'processing', payment_confirmed: false, vote_id: vote.id, quantity: vote.quantity };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+// Vérification du statut appelée par l'interface après la saisie OTP.
+// La confirmation est toujours vérifiée auprès de Monerails avant de créditer les votes.
+app.get('/api/payments/monerails/:voteId/status', asyncHandler(async (req, res) => {
+  const voteId = String(req.params.voteId || '');
+  if (!/^\d+$/.test(voteId)) return res.status(400).json({ error: 'Identifiant de vote invalide.' });
+  const apiKey = process.env.MONERAILS_API_KEY;
+  if (!apiKey) return res.status(503).json({ error: 'Monerails n’est pas configuré sur le serveur.' });
+
+  const voteResult = await pool.query(`
+    SELECT id, provider_reference, status
+    FROM vote_transactions
+    WHERE id = $1 AND payment_provider = 'MONERAILS'
+  `, [voteId]);
+  if (!voteResult.rows.length || !voteResult.rows[0].provider_reference) {
+    return res.status(404).json({ error: 'Demande de paiement Monerails introuvable.' });
+  }
+  if (voteResult.rows[0].status === 'confirmed') {
+    return res.json({ status: 'succeeded', payment_confirmed: true, vote_id: voteId, message: 'Paiement confirmé. Vos votes sont enregistrés.' });
+  }
+  if (voteResult.rows[0].status === 'failed' || voteResult.rows[0].status === 'refunded') {
+    return res.json({ status: 'failed', payment_confirmed: false, vote_id: voteId, message: 'Le paiement n’a pas été confirmé. Aucun vote n’a été ajouté.' });
+  }
+
+  const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
+  const response = await fetch(`${baseUrl}/collections/${encodeURIComponent(voteResult.rows[0].provider_reference)}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000)
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    console.error('[MONERAILS STATUS] Consultation impossible', { voteId, httpStatus: response.status, providerMessage: payload?.error?.message || payload?.message || null });
+    return res.status(502).json({ error: 'Impossible de vérifier le statut auprès de Monerails.' });
+  }
+
+  const collection = payload.data || payload;
+  const outcome = await applyMonerailsCollection(collection, voteId);
+  if (!outcome.ok) return res.status(outcome.httpStatus || 400).json({ error: outcome.error });
+  return res.json({
+    status: outcome.status,
+    payment_confirmed: outcome.payment_confirmed,
+    vote_id: outcome.vote_id,
+    quantity: outcome.quantity,
+    message: outcome.payment_confirmed
+      ? 'Paiement confirmé. Vos votes sont enregistrés.'
+      : outcome.status === 'failed' || outcome.status === 'expired'
+        ? 'Le paiement a échoué ou expiré. Aucun vote n’a été ajouté.'
+        : 'Votre paiement est toujours en cours de vérification par Monerails.'
+  });
+}));
+
 app.post('/api/webhooks/monerails', asyncHandler(async (req, res) => {
   const secret = process.env.MONERAILS_WEBHOOK_SECRET;
   if (!secret) return res.status(503).json({ error: 'Webhook Monerails non configuré.' });
   if (!verifyMonerailsSignature(req.rawBody, req.get('Monerail-Signature'), secret)) {
     return res.status(401).json({ error: 'Signature Monerails invalide ou expirée.' });
   }
+
   const event = req.body || {};
   const type = String(event.type || req.get('Monerail-Event-Type') || '');
   const collection = event?.data?.object;
@@ -380,55 +538,16 @@ app.post('/api/webhooks/monerails', asyncHandler(async (req, res) => {
     return res.status(200).json({ received: true, ignored: true });
   }
 
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await client.query(`
-      SELECT id, quantity, amount, currency, charged_amount, charged_currency, status
-      FROM vote_transactions
-      WHERE payment_provider = 'MONERAILS' AND provider_reference = $1
-      FOR UPDATE
-    `, [String(collection.id)]);
-    if (!result.rows.length) {
-      await client.query('ROLLBACK');
-      return res.status(503).json({ error: 'Vote Monerails introuvable, nouvelle tentative requise.' });
-    }
-    const vote = result.rows[0];
-    if (vote.status === 'confirmed') {
-      await client.query('COMMIT');
-      return res.status(200).json({ received: true, already_confirmed: true, vote_id: vote.id });
-    }
-    if (vote.status !== 'pending') {
-      await client.query('COMMIT');
-      return res.status(200).json({ received: true, ignored: true, vote_id: vote.id });
-    }
-    if (type === 'collection.succeeded') {
-      const paidAmount = Number(collection.amount);
-      const paidCurrency = String(collection.currency || '').toUpperCase();
-      const expectedGnf = Number(vote.charged_amount);
-      if (collection.status !== 'succeeded' || paidCurrency !== 'GNF' ||
-          !Number.isInteger(paidAmount) || paidAmount !== expectedGnf) {
-        await client.query('ROLLBACK');
-        console.error('Paiement Monerails non conforme', { voteId: vote.id, paidAmount, expectedGnf, paidCurrency });
-        return res.status(400).json({ error: 'Montant ou devise du paiement Monerails non conforme.' });
-      }
-      await client.query(`
-        UPDATE vote_transactions
-        SET status='confirmed', confirmed_at=COALESCE(confirmed_at,NOW()),
-            provider_transaction_id=$2, net_amount=$3
-        WHERE id=$1 AND status='pending'
-      `, [vote.id, String(collection.id), Number(collection.net ?? paidAmount)]);
-      await client.query('COMMIT');
-      return res.status(200).json({ received: true, confirmed: true, vote_id: vote.id, quantity: vote.quantity });
-    }
-    await client.query(`UPDATE vote_transactions SET status='failed', provider_transaction_id=$2 WHERE id=$1 AND status='pending'`,
-      [vote.id, String(collection.id)]);
-    await client.query('COMMIT');
-    return res.status(200).json({ received: true, failed: true, vote_id: vote.id });
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw error;
-  } finally { client.release(); }
+  const outcome = await applyMonerailsCollection(collection);
+  if (!outcome.ok) return res.status(outcome.httpStatus || 400).json({ error: outcome.error });
+  return res.status(200).json({
+    received: true,
+    confirmed: outcome.payment_confirmed,
+    failed: outcome.status === 'failed' || outcome.status === 'expired',
+    status: outcome.status,
+    vote_id: outcome.vote_id,
+    quantity: outcome.quantity
+  });
 }));
 
 // WEBHOOK SEBPAY : signature HMAC puis vérification du checkout auprès de SebPay.
