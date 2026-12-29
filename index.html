@@ -956,18 +956,18 @@ function showVotePanel(candidateId, price, currency, candidateName){
    <label for="vote-country-${esc(candidateId)}">Pays depuis lequel vous payez</label>
    <select id="vote-country-${esc(candidateId)}" onchange="toggleGuineaPayment('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
     <option value="">Choisir votre pays</option>
-    <option value="GN">Guinée</option><option value="TG">Togo</option><option value="BJ">Bénin</option>
+    <option value="GN">Guinée</option><option value="CF">Centrafrique</option><option value="TD">Tchad</option><option value="TG">Togo</option><option value="BJ">Bénin</option>
     <option value="CI">Côte d’Ivoire</option><option value="SN">Sénégal</option><option value="BF">Burkina Faso</option>
     <option value="ML">Mali</option><option value="NE">Niger</option><option value="GA">Gabon</option>
     <option value="CM">Cameroun</option><option value="CG">Congo</option><option value="CD">RDC</option>
     <option value="GH">Ghana</option><option value="NG">Nigeria</option><option value="OTHER">Autre pays</option>
    </select>
    <div id="guinea-payment-fields-${esc(candidateId)}" hidden>
-    <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money guinéen</label>
+    <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money</label>
     <input id="vote-phone-${esc(candidateId)}" type="tel" maxlength="25" placeholder="Ex. 620000000">
     <label for="vote-operator-${esc(candidateId)}">Opérateur Mobile Money</label>
     <select id="vote-operator-${esc(candidateId)}"><option value="">Chargement des opérateurs...</option></select>
-    <p class="muted small">En Guinée, le paiement est traité en GNF par Monerails.</p>
+    <p class="muted small">Guinée : GNF ; Centrafrique et Tchad : XAF. Paiement traité par Monerails.</p>
    </div>
    <label for="vote-quantity-${esc(candidateId)}">Nombre de votes</label>
    <input id="vote-quantity-${esc(candidateId)}" type="number" min="1" max="10000" step="1" value="1" inputmode="numeric" oninput="updateVoteTotal('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
@@ -1002,13 +1002,15 @@ function updateVoteTotal(candidateId, price, currency){
 async function toggleGuineaPayment(candidateId, price, currency){
  const country=document.getElementById("vote-country-"+candidateId)?.value;
  const fields=document.getElementById("guinea-payment-fields-"+candidateId);
- if(fields)fields.hidden=country!=="GN";
- if(country==="GN"){
+ const monerailsCountries=["GN","CF","TD"];
+ if(fields)fields.hidden=!monerailsCountries.includes(country);
+ if(monerailsCountries.includes(country)){
   const select=document.getElementById("vote-operator-"+candidateId);
   if(select && select.dataset.loaded!=="yes"){
    select.innerHTML='<option value="">Chargement...</option>';
    try{
-    const response=await fetch(API+"/api/payments/monerails/operators");
+    const monerailsCurrency=country==="GN"?"GNF":"XAF";
+    const response=await fetch(API+"/api/payments/monerails/operators?country="+encodeURIComponent(country)+"&currency="+monerailsCurrency);
     const data=await response.json();
     if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
     const operators=data.operators||[];
@@ -1039,7 +1041,7 @@ async function submitVote(candidateId, price, currency){
  const selectedUssdCode=String(selectedOperatorOption?.dataset?.ussdCode||"").trim();
 
  if(!paymentCountry){message("Veuillez choisir votre pays de paiement.",true);countryInput?.focus();return;}
- if(paymentCountry==="GN" && (!phone || !operator)){message("Pour la Guinée, indiquez votre numéro Mobile Money et votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
+ if(["GN","CF","TD"].includes(paymentCountry) && (!phone || !operator)){message("Indiquez votre numéro Mobile Money et choisissez votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
  if(!name||name.length>120){
   message("Veuillez saisir votre nom (120 caractères maximum).",true);
   nameInput?.focus();
