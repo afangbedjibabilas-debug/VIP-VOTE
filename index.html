@@ -1310,16 +1310,18 @@ async function loadOrganizerDashboard(){
   const rows=Array.isArray(data.competitions)?data.competitions:[];
   const withdrawalsData=await api("/api/organizer/withdrawals");
   const withdrawals=Array.isArray(withdrawalsData.withdrawals)?withdrawalsData.withdrawals:[];
-  const totals={votes:0,transactions:0,revenue:{},available:{},pendingWithdrawals:{},pendingWithdrawalCount:0};
+  const totals={votes:0,transactions:0,revenue:{},available:{},pendingPayments:{},pendingPaymentCount:0,pendingWithdrawals:{},pendingWithdrawalCount:0};
   const add=(target,currency,value)=>{const key=String(currency||"XOF").toUpperCase();target[key]=(target[key]||0)+Number(value||0)};
   rows.forEach(c=>{
    const currency=String(c.currency||"XOF").toUpperCase();
    totals.votes+=Number(c.total_votes||0);
    totals.transactions+=Number(c.confirmed_transactions||0);
+   totals.pendingPaymentCount+=Number(c.pending_transactions||0);
    add(totals.revenue,currency,c.gross_amount);
   });
   (Array.isArray(data.balances)?data.balances:[]).forEach(balance=>{
    add(totals.available,balance.currency,balance.available_amount);
+   add(totals.pendingPayments,balance.currency,balance.pending_amount);
   });
   withdrawals.filter(w=>w.status==="pending").forEach(w=>{
    add(totals.pendingWithdrawals,w.currency,w.amount);
@@ -1329,7 +1331,8 @@ async function loadOrganizerDashboard(){
   cards.innerHTML=`
    <div class="organizer-kpi gross"><small>REVENUS TOTAUX</small>${moneyLines(totals.revenue)}</div>
    <div class="organizer-kpi votes"><small>VOTES CONFIRMÉS</small><strong>${totals.votes.toLocaleString("fr-FR")}</strong><div class="organizer-currency-line">${totals.transactions.toLocaleString("fr-FR")} paiement(s) confirmé(s)</div></div>
-   <div class="organizer-kpi available"><small>DISPONIBLE</small>${moneyLines(totals.available)}</div>
+   <div class="organizer-kpi available"><small>DISPONIBLE (PAIEMENTS CONFIRMÉS)</small>${moneyLines(totals.available)}</div>
+   <div class="organizer-kpi pending"><small>PAIEMENTS REÇUS / EN ATTENTE DE CONFIRMATION</small>${moneyLines(totals.pendingPayments)}<div class="organizer-currency-line">${totals.pendingPaymentCount.toLocaleString("fr-FR")} paiement(s) en attente — non encore retirables</div></div>
    <div class="organizer-kpi pending"><small>RETRAITS EN ATTENTE DE VALIDATION</small>${moneyLines(totals.pendingWithdrawals)}<div class="organizer-currency-line">${totals.pendingWithdrawalCount.toLocaleString("fr-FR")} demande(s) en attente</div></div>`;
   const currencySelect=document.getElementById("withdrawalCurrency");
   if(currencySelect){const currencies=[...new Set(rows.map(c=>String(c.currency||"XOF").toUpperCase()))];currencySelect.innerHTML=currencies.map(cur=>`<option value="${esc(cur)}">${esc(cur)}</option>`).join("")||'<option value="XOF">XOF</option>';}
