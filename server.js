@@ -2467,8 +2467,8 @@ app.post('/api/votes/prepare', optionalAuthenticate,
       if (paymentCountry === 'GN' && currency !== 'XOF') {
         return res.status(400).json({ error: 'Les compétitions destinées à la Guinée doivent être tarifées en FCFA (XOF).' });
       }
-      if ((paymentCountry === 'CF' || paymentCountry === 'TD') && currency !== 'XAF') {
-        return res.status(400).json({ error: 'Les compétitions destinées à la Centrafrique et au Tchad doivent être tarifées en XAF.' });
+      if ((paymentCountry === 'CF' || paymentCountry === 'TD') && !['XOF', 'XAF'].includes(currency)) {
+        return res.status(400).json({ error: 'Pour la Centrafrique et le Tchad, le prix de la compétition doit être en FCFA (XOF ou XAF).' });
       }
       if (paymentCountry === 'ML' && currency !== 'XOF') {
         return res.status(400).json({ error: 'Les compétitions destinées au Mali doivent être tarifées en XOF.' });
