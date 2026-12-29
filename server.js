@@ -2560,7 +2560,7 @@ app.post('/api/votes/prepare', optionalAuthenticate,
       }
     }
 
-    // Flux SASPAY : tous les pays hors Guinée, Centrafrique, Tchad et Mali.
+    // Flux SASPAY : tous les pays hors Guinée, Centrafrique, Tchad et Mali (Mali via Monerails).
     const apiKey = process.env.SASPAY_API_KEY;
     const baseUrl = (process.env.SASPAY_BASE_URL || 'https://api.saspay.me/api/v1').replace(/\/+$/, '');
     if (!apiKey) return res.status(500).json({ error: 'Configuration SASPAY manquante' });
