@@ -988,15 +988,27 @@ function updateVoteTotal(candidateId, price, currency){
  const quantity=Number(input.value);
  if(!Number.isInteger(quantity)||quantity<1||quantity>10000){total.textContent="Quantité invalide";if(note)note.hidden=true;return;}
  const amount=quantity*price;
- if(country==="GN" && String(currency).toUpperCase()==="XOF"){
-  total.textContent=money(amount,currency);
+ const originalCurrency=String(currency||"XOF").toUpperCase();
+
+ // XOF et XAF sont deux devises FCFA à parité 1:1.
+ // Pour la Centrafrique et le Tchad, l'affichage et l'encaissement sont en XAF.
+ if(country==="CF"||country==="TD"){
+  total.textContent=money(amount,"XAF");
+  if(note){note.hidden=false;note.textContent="Paiement Monerails en XAF. Le montant FCFA est repris à parité 1:1.";}
+  return;
+ }
+ if(country==="GN" && originalCurrency==="XOF"){
+  total.textContent=money(amount,"XOF");
   if(note){note.hidden=false;note.textContent="Conversion en GNF en cours…";}
   fetch(API+"/api/payments/gnf-quote?amount="+encodeURIComponent(amount))
    .then(r=>r.json().then(data=>({ok:r.ok,data})))
    .then(({ok,data})=>{if(!ok)throw new Error(data.error||"Taux indisponible");
     if(note){note.hidden=false;note.textContent="Montant estimé : "+Number(data.amount_gnf).toLocaleString("fr-FR")+" GNF (taux du "+data.rate_date+"). Le montant final sera confirmé avant paiement.";}
    }).catch(err=>{if(note){note.hidden=false;note.textContent=err.message;}});
- }else{total.textContent=money(amount,currency);if(note)note.hidden=true;}
+  return;
+ }
+ total.textContent=money(amount,country==="ML"?"XOF":originalCurrency);
+ if(note)note.hidden=true;
 }
 
 async function toggleGuineaPayment(candidateId, price, currency){
@@ -1006,8 +1018,9 @@ async function toggleGuineaPayment(candidateId, price, currency){
  if(fields)fields.hidden=!monerailsCountries.includes(country);
  if(monerailsCountries.includes(country)){
   const select=document.getElementById("vote-operator-"+candidateId);
-  if(select && select.dataset.loaded!=="yes"){
+  if(select && select.dataset.loadedCountry!==country){
    select.innerHTML='<option value="">Chargement...</option>';
+   select.dataset.loadedCountry="";
    try{
     const monerailsCurrency=country==="GN"?"GNF":(country==="CF"||country==="TD"?"XAF":"XOF");
     const response=await fetch(API+"/api/payments/monerails/operators?country="+encodeURIComponent(country)+"&currency="+monerailsCurrency);
@@ -1015,7 +1028,7 @@ async function toggleGuineaPayment(candidateId, price, currency){
     if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
     const operators=data.operators||[];
     select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}" data-ussd-code="${esc(op.ussd_code||"")}">${esc(op.name||op.code)}</option>`).join("");
-    select.dataset.loaded="yes";
+    select.dataset.loadedCountry=country;
     if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
    }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
   }
