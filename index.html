@@ -983,7 +983,7 @@ function showVotePanel(candidateId, price, currency, candidateName){
    </select>
    <div id="guinea-payment-fields-${esc(candidateId)}" hidden>
     <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money (Guinée)</label>
-    <input id="vote-phone-${esc(candidateId)}" type="tel" maxlength="25" placeholder="Ex. 620000000" oninput="syncGuineaOperator('${esc(candidateId)}')">
+    <input id="vote-phone-${esc(candidateId)}" type="tel" maxlength="25" placeholder="Ex. 620000000">
     <label for="vote-operator-${esc(candidateId)}">Opérateur Mobile Money</label>
     <select id="vote-operator-${esc(candidateId)}"><option value="">Chargement des opérateurs...</option></select>
     <p class="muted small">La Guinée est traitée par Monerails. Centrafrique, Guinée équatoriale, Tchad et Niger sont traités par CinetPay.</p>
@@ -1035,34 +1035,12 @@ function updateVoteTotal(candidateId, price, currency){
  if(note)note.hidden=true;
 }
 
-function syncGuineaOperator(candidateId){
- const phone=document.getElementById("vote-phone-"+candidateId);
- const select=document.getElementById("vote-operator-"+candidateId);
- if(!phone||!select)return;
- const digits=String(phone.value||"").replace(/\D/g,"");
- const national=digits.startsWith("224")?digits.slice(3):digits;
- if(!/^\d{9}$/.test(national))return;
- const prefix=national.slice(0,3);
- let detected="";
- if(/^62[0-9]$/.test(prefix))detected="ORANGE";
- else if(["660","661","662","664","666","668"].includes(prefix))detected="MTN";
- if(detected && Array.from(select.options).some(option=>option.value.toUpperCase()===detected)){
-  select.value=detected;
-  select.disabled=true;
-  select.title="Opérateur détecté automatiquement depuis le préfixe du numéro";
- }else{
-  select.disabled=false;
-  select.title="";
- }
-}
-
 async function toggleGuineaPayment(candidateId, price, currency){
   const country=document.getElementById("vote-country-"+candidateId)?.value;
   const paymentType=document.getElementById("vote-payment-type-"+candidateId)?.value||"MOBILE";
   const fields=document.getElementById("guinea-payment-fields-"+candidateId);
   const needsMonerails=country==="GN" && paymentType==="MOBILE";
   if(fields)fields.hidden=!needsMonerails;
-  if(!needsMonerails){const select=document.getElementById("vote-operator-"+candidateId);if(select)select.disabled=false;}
   if(needsMonerails){
    const select=document.getElementById("vote-operator-"+candidateId);
    if(select && select.dataset.loadedCountry!=="GN"){
@@ -1076,7 +1054,6 @@ async function toggleGuineaPayment(candidateId, price, currency){
      select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}" data-ussd-code="${esc(op.ussd_code||"")}">${esc(op.name||op.code)}</option>`).join("");
      select.dataset.loadedCountry="GN";
      if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
-     syncGuineaOperator(candidateId);
     }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
    }
   }
