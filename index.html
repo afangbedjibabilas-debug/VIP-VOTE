@@ -377,6 +377,10 @@ header .headerbtn{color:#17345f}
  <div class="card">
   <h3>Mes votes</h3>
   <button class="btn secondary" onclick="loadMyVotes()">Actualiser mes votes</button>
+  <div class="card" style="margin:16px 0">
+   <div class="sectionhead"><h3>Mes notifications</h3><button class="btn secondary" type="button" onclick="loadUserNotifications()">Actualiser</button></div>
+   <div id="userNotifications"><p class="muted">Aucune notification chargée.</p></div>
+  </div>
   <div id="myVotes"></div>
  </div>
  <button class="btn red" onclick="logout()">Déconnexion</button>
@@ -562,6 +566,8 @@ let token=localStorage.getItem("votify_token")||"";
 let currentUser=null;
 let rankingRefreshTimer=null;
 let organizerDashboardTimer=null;
+let userNotificationTimer=null;
+let lastSeenNotificationId=null;
 let candidateEditCache={};
 let candidateEditCompetitionId=null;
 
@@ -655,6 +661,13 @@ async function refreshUser(){
   token="";currentUser=null;localStorage.removeItem("votify_token");
  }
  updateHeader();
+ if(token){
+  loadUserNotifications(false);
+  if(userNotificationTimer)clearInterval(userNotificationTimer);
+  userNotificationTimer=setInterval(()=>{if(token)loadUserNotifications(true);},30000);
+ }else if(userNotificationTimer){
+  clearInterval(userNotificationTimer);userNotificationTimer=null;
+ }
 }
 
 document.getElementById("registerForm").addEventListener("submit",async e=>{
@@ -682,12 +695,14 @@ document.getElementById("loginForm").addEventListener("submit",async e=>{
   token=r.token;
   localStorage.setItem("votify_token",token);
   await refreshUser();
-  message("Connexion réussie.");
+  message("Vous venez de vous connecter à votre compte VOTIFY.");
   page("account");
+  loadUserNotifications(false);
  }catch(err){message(err.message,true)}
 });
 
 function logout(){
+ if(userNotificationTimer){clearInterval(userNotificationTimer);userNotificationTimer=null;}
  token="";currentUser=null;
  localStorage.removeItem("votify_token");
  updateHeader();
@@ -1277,6 +1292,30 @@ async function loadAccount(){
   <p>Rôle : ${esc(currentUser.role||"voter")}</p>
   <p>Pays : ${esc(currentUser.country||"Non précisé")}</p>`;
  loadMyVotes();
+ loadUserNotifications(false);
+}
+
+async function loadUserNotifications(showToast=false){
+ const box=document.getElementById("userNotifications");
+ if(!box||!token)return;
+ try{
+  const r=await api("/api/notifications");
+  const list=Array.isArray(r.notifications)?r.notifications:[];
+  if(list.length){
+   const newest=String(list[0].id);
+   if(showToast&&lastSeenNotificationId&&newest!==lastSeenNotificationId){
+    message(`${list[0].title} — ${list[0].message}`);
+   }
+   lastSeenNotificationId=newest;
+  }
+  box.innerHTML=list.length?list.map(n=>`
+   <div class="notice ${n.type==="withdrawal_rejected"?"error":""}" style="margin:8px 0">
+    <strong>${esc(n.title)}</strong>
+    <p>${esc(n.message)}</p>
+    <small class="muted">${fmtDate(n.created_at)}</small>
+   </div>
+  `).join(""):'<p class="muted">Vous n’avez pas encore de notification.</p>';
+ }catch(err){box.innerHTML=`<p class="muted">${esc(err.message)}</p>`;}
 }
 
 async function loadMyVotes(){
