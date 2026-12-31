@@ -999,6 +999,19 @@ async function initializeDatabase() {
       reviewed_at TIMESTAMPTZ
     );
 
+    CREATE TABLE IF NOT EXISTS user_notifications (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type VARCHAR(40) NOT NULL,
+      title VARCHAR(180) NOT NULL,
+      message TEXT NOT NULL,
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_notifications_user_date
+      ON user_notifications(user_id, created_at DESC);
+
     CREATE INDEX IF NOT EXISTS idx_withdrawals_organizer_status
       ON organizer_withdrawals(organizer_id, status);
     CREATE INDEX IF NOT EXISTS idx_withdrawals_status_date
@@ -1410,6 +1423,15 @@ app.post('/api/auth/login', authLimiter,
     delete user.password_hash;
     delete user.status;
 
+    // Alerte de sécurité envoyée après authentification réussie.
+    const loginDetails = getLoginDetails(req);
+    await createUserNotification(user.id, 'login', 'Nouvelle connexion détectée',
+      'Vous venez de vous connecter à votre compte VOTIFY.',
+      { ip: loginDetails.ip, device: loginDetails.device, browser: loginDetails.browser, os: loginDetails.os });
+    sendVotifyEmail(user, 'login', loginDetails).catch(error =>
+      console.error('E-mail de nouvelle connexion non envoyé :', error.message)
+    );
+
     res.json({
       message: 'Connexion réussie',
       user,
@@ -1529,6 +1551,93 @@ function escapeHtml(value) {
     '"': '&quot;',
     "'": '&#39;'
   })[character]);
+}
+
+function getLoginDetails(req) {
+  const rawAgent = String(req.get('user-agent') || 'Appareil non identifié');
+  const browser = /Edg\//i.test(rawAgent) ? 'Microsoft Edge'
+    : /Chrome\//i.test(rawAgent) ? 'Chrome'
+    : /Firefox\//i.test(rawAgent) ? 'Firefox'
+    : /Safari\//i.test(rawAgent) ? 'Safari'
+    : 'Navigateur non identifié';
+  const browserVersion = rawAgent.match(/(?:Edg|Chrome|Firefox|Version)\/([\d.]+)/i)?.[1] || '';
+  const os = /Windows NT 10/i.test(rawAgent) ? 'Windows 10/11'
+    : /Android/i.test(rawAgent) ? 'Android'
+    : /iPhone|iPad|iOS/i.test(rawAgent) ? 'iOS'
+    : /Mac OS X/i.test(rawAgent) ? 'macOS'
+    : /Linux/i.test(rawAgent) ? 'Linux'
+    : 'Système non identifié';
+  const device = /Mobi|Android|iPhone/i.test(rawAgent) ? 'Téléphone mobile'
+    : /iPad|Tablet/i.test(rawAgent) ? 'Tablette' : 'Ordinateur';
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return {
+    date: new Date().toISOString(),
+    ip: forwarded || req.ip || 'Non disponible',
+    device,
+    browser: browserVersion ? `${browser} ${browserVersion}` : browser,
+    os
+  };
+}
+
+async function sendVotifyEmail(user, type, details = {}) {
+  if (!nodemailer || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    console.warn(`E-mail VOTIFY non envoyé à ${user?.email || 'destinataire inconnu'} : SMTP non configuré.`);
+    return false;
+  }
+  if (!user?.email) return false;
+
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: Number(process.env.SMTP_PORT || 465),
+    secure: String(process.env.SMTP_SECURE || 'true') === 'true',
+    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+  });
+  const from = process.env.MAIL_FROM || `VOTIFY <${process.env.SMTP_USER}>`;
+  const name = escapeHtml(user.full_name || 'Utilisateur');
+  let subject = '';
+  let heading = '';
+  let body = '';
+  let rows = '';
+
+  if (type === 'login') {
+    subject = 'Nouvelle connexion détectée sur votre compte VOTIFY';
+    heading = 'Nouvelle connexion détectée';
+    body = `Bonjour ${name},<p>Une nouvelle connexion a été détectée sur votre compte VOTIFY.</p>`;
+    rows = [
+      ['HEURE DE CONNEXION', new Date(details.date || Date.now()).toLocaleString('fr-FR', { timeZone: 'UTC' }) + ' UTC'],
+      ['ADRESSE IP', details.ip || 'Non disponible'],
+      ['APPAREIL', details.device || 'Non identifié'],
+      ['NAVIGATEUR', details.browser || 'Non identifié'],
+      ['SYSTÈME D’EXPLOITATION', details.os || 'Non identifié']
+    ].map(([label, value]) => `<tr><td style="padding:14px 18px;border-bottom:1px solid #eee"><small style="color:#9299a3;font-weight:bold">${label}</small><br><strong>${escapeHtml(value)}</strong></td></tr>`).join('');
+    body += `<table style="width:100%;border:1px solid #e5e7eb;border-radius:12px;border-collapse:separate;border-spacing:0;margin-top:20px">${rows}</table><p>Si vous n’êtes pas à l’origine de cette connexion, veuillez sécuriser votre compte.</p>`;
+  } else if (type === 'withdrawal_pending' || type === 'withdrawal_approved' || type === 'withdrawal_rejected') {
+    const approved = type === 'withdrawal_approved';
+    const rejected = type === 'withdrawal_rejected';
+    heading = approved ? 'Retrait effectué avec succès' : rejected ? 'Demande de retrait refusée' : 'Retrait en attente de validation';
+    subject = heading;
+    body = `Bonjour ${name},<p>Votre demande de retrait de <strong>${escapeHtml(moneyText(details.amount, details.currency))}</strong> est maintenant : <strong>${approved ? 'effectuée avec succès' : rejected ? 'refusée' : 'en attente de validation'}</strong>.</p>`;
+    rows = `<tr><td style="padding:14px 18px"><small style="color:#9299a3;font-weight:bold">RÉFÉRENCE</small><br><strong>${escapeHtml(details.reference || 'VOTIFY-' + details.id)}</strong></td></tr>`;
+    if (details.note) body += `<p>Motif / précision : ${escapeHtml(details.note)}</p>`;
+    body += `<table style="width:100%;border:1px solid #e5e7eb;border-radius:12px;border-collapse:separate;border-spacing:0;margin-top:20px">${rows}</table>`;
+  } else return false;
+
+  const html = `<div style="margin:0;background:#f5f5f8;padding:28px 12px;font-family:Arial,sans-serif;color:#171c2b"><div style="max-width:560px;margin:auto"><h2 style="text-align:center;color:#5b2bbf">VOTIFY</h2><div style="background:#fff;border-radius:20px;padding:30px"><div style="width:64px;height:6px;border-radius:8px;background:#7c3aed;margin-bottom:24px"></div><h1 style="font-size:28px;line-height:1.2">${heading}</h1>${body}<p style="margin-top:28px">Cordialement,<br><strong>L’équipe VOTIFY</strong></p></div></div></div>`;
+  const plain = `${heading}\n\nBonjour ${user.full_name || ''},\n${type === 'login' ? 'Une nouvelle connexion a été détectée sur votre compte VOTIFY.' : `Votre demande de retrait de ${moneyText(details.amount, details.currency)} est maintenant ${type === 'withdrawal_approved' ? 'effectuée avec succès' : type === 'withdrawal_rejected' ? 'refusée' : 'en attente de validation'}.`}\nRéférence : ${details.reference || 'VOTIFY-' + (details.id || '')}\n\nL’équipe VOTIFY`;
+  await transporter.sendMail({ from, to: user.email, subject, text: plain, html });
+  return true;
+}
+
+function moneyText(amount, currency) {
+  return `${Number(amount || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${String(currency || 'XOF').toUpperCase()}`;
+}
+
+async function createUserNotification(userId, type, title, message, metadata = {}) {
+  await pool.query(
+    `INSERT INTO user_notifications (user_id, type, title, message, metadata)
+     VALUES ($1,$2,$3,$4,$5::jsonb)`,
+    [userId, type, title, message, JSON.stringify(metadata)]
+  );
 }
 
 // DEVENIR ORGANISATEUR : DEMANDE SOUMISE À VALIDATION ADMIN
@@ -1970,6 +2079,17 @@ app.get('/api/admin/organizer-balances', authenticate, allowRoles('admin'),
   })
 );
 
+// NOTIFICATIONS PERSONNELLES : visibles dans l'espace connecté.
+app.get('/api/notifications', authenticate, asyncHandler(async (req, res) => {
+  const result = await pool.query(
+    `SELECT id, type, title, message, metadata, is_read, created_at
+     FROM user_notifications WHERE user_id=$1
+     ORDER BY created_at DESC LIMIT 30`,
+    [req.user.id]
+  );
+  res.json({ notifications: result.rows });
+}));
+
 // RETRAITS ORGANISATEUR : minimum 3 000, validation obligatoire par l'administration
 app.get('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
   asyncHandler(async (req, res) => {
@@ -2023,7 +2143,20 @@ app.post('/api/organizer/withdrawals', authenticate, allowRoles('organizer'),
         RETURNING id, amount, currency, phone, status, created_at
       `, [req.user.id, amount, currency, phone]);
       await client.query('COMMIT');
-      res.status(201).json({ message: 'Demande de retrait envoyée. Elle est en attente de validation par l’administration.', withdrawal: created.rows[0] });
+
+      const withdrawal = created.rows[0];
+      const reference = `VOTIFY-RET-${withdrawal.id}`;
+      const notificationMessage = `Votre demande de retrait de ${moneyText(withdrawal.amount, withdrawal.currency)} est en attente de validation.`;
+      await createUserNotification(req.user.id, 'withdrawal_pending',
+        'Retrait en attente de validation', notificationMessage,
+        { withdrawal_id: withdrawal.id, amount: withdrawal.amount, currency: withdrawal.currency, reference });
+
+      sendVotifyEmail({ id: req.user.id, full_name: req.user.full_name, email: req.user.email },
+        'withdrawal_pending', { ...withdrawal, reference }).catch(error =>
+          console.error('E-mail de retrait en attente non envoyé :', error.message)
+        );
+
+      res.status(201).json({ message: 'Demande de retrait envoyée. Elle est en attente de validation par l’administration.', withdrawal });
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
       throw error;
@@ -2057,7 +2190,29 @@ app.patch('/api/admin/withdrawals/:id', authenticate, allowRoles('admin'),
       RETURNING id, organizer_id, amount, currency, phone, status, reviewed_at
     `, [req.body.decision, clean(req.body.note) || null, req.user.id, req.params.id]);
     if (!result.rows.length) return res.status(404).json({ error: 'Demande introuvable ou déjà traitée.' });
-    res.json({ message: req.body.decision === 'approved' ? 'Retrait validé par l’administration.' : 'Demande de retrait refusée. Le solde est libéré.', withdrawal: result.rows[0] });
+
+    const withdrawal = result.rows[0];
+    const ownerResult = await pool.query(
+      `SELECT id, full_name, email FROM users WHERE id=$1`,
+      [withdrawal.organizer_id]
+    );
+    const owner = ownerResult.rows[0];
+    if (owner) {
+      const approved = req.body.decision === 'approved';
+      const type = approved ? 'withdrawal_approved' : 'withdrawal_rejected';
+      const title = approved ? 'Retrait effectué avec succès' : 'Demande de retrait refusée';
+      const notificationMessage = approved
+        ? `Votre retrait de ${moneyText(withdrawal.amount, withdrawal.currency)} a été validé par l’administration.`
+        : `Votre demande de retrait de ${moneyText(withdrawal.amount, withdrawal.currency)} a été refusée.`;
+      const reference = `VOTIFY-RET-${withdrawal.id}`;
+      await createUserNotification(owner.id, type, title, notificationMessage,
+        { withdrawal_id: withdrawal.id, amount: withdrawal.amount, currency: withdrawal.currency, reference, note: withdrawal.admin_note });
+      sendVotifyEmail(owner, type, { ...withdrawal, reference, note: withdrawal.admin_note }).catch(error =>
+        console.error('E-mail de décision de retrait non envoyé :', error.message)
+      );
+    }
+
+    res.json({ message: req.body.decision === 'approved' ? 'Retrait validé par l’administration.' : 'Demande de retrait refusée. Le solde est libéré.', withdrawal });
   })
 );
 
