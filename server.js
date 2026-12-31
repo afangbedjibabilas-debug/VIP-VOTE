@@ -230,11 +230,31 @@ app.get('/api/payments/monerails/operators', asyncHandler(async (req, res) => {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) return res.status(502).json({ error: payload?.error?.message || payload?.message || 'Impossible de charger les opérateurs Monerails.' });
   const operators = Array.isArray(payload.data) ? payload.data : (Array.isArray(payload.operators) ? payload.operators : []);
-  res.json({ operators: operators.filter(op => op && op.code).map(op => ({
-    code: String(op.code).toUpperCase(), name: String(op.name || op.code),
-    authorization: Array.isArray(op.authorization) ? op.authorization : [],
-    ussd_code: op.ussd_code || null
-  })) });
+  res.json({ operators: operators.filter(op => op && op.code).map(op => {
+    const name = String(op.name || op.code);
+    const rawCode = String(op.code).trim().toUpperCase();
+
+    // Monerails utilise ORANGE pour Orange Money et MTN pour MTN MoMo.
+    // Le libellé renvoyé par l'API est prioritaire pour éviter qu'une
+    // option affichée « Orange Money » transmette par erreur le code MTN.
+    const normalizedName = name.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toUpperCase();
+    let code = rawCode;
+    if (normalizedName.includes('ORANGE')) code = 'ORANGE';
+    else if (normalizedName.includes('MTN')) code = 'MTN';
+
+    if (code !== rawCode) {
+      console.warn('[MONERAILS OPERATORS] Code harmonisé depuis le libellé', {
+        rawCode, normalizedCode: code, operatorName: name
+      });
+    }
+
+    return {
+      code,
+      name,
+      authorization: Array.isArray(op.authorization) ? op.authorization : [],
+      ussd_code: op.ussd_code || null
+    };
+  }) });
 }));
 
 // Autorisation OTP Monerails : le paiement reste en attente jusqu'au webhook final.
