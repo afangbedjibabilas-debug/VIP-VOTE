@@ -2818,6 +2818,18 @@ app.post('/api/webhooks/cinetpay', asyncHandler(async (req, res) => {
 }));
 
 
+// Détection du réseau guinéen à partir des plages de numérotation attribuées.
+// Orange : 620-629 ; MTN : 660, 661, 662, 664, 666 et 668.
+function inferGuineaOperator(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const national = digits.startsWith('224') ? digits.slice(3) : digits;
+  if (!/^\d{9}$/.test(national)) return null;
+  const prefix = national.slice(0, 3);
+  if (/^62[0-9]$/.test(prefix)) return 'ORANGE';
+  if (['660', '661', '662', '664', '666', '668'].includes(prefix)) return 'MTN';
+  return null;
+}
+
 app.post('/api/votes/prepare', optionalAuthenticate,
   asyncHandler(async (req, res) => {
     const candidateId = req.body.candidateId;
@@ -2999,8 +3011,18 @@ app.post('/api/votes/prepare', optionalAuthenticate,
       const chargedCurrency = 'GNF';
       const normalizedPhone = String(phone || '').replace(/\D/g, '');
       const normalizedPayerPhone = normalizedPhone.startsWith('224') ? normalizedPhone : `224${normalizedPhone}`;
-      if (!/^\d{8,12}$/.test(normalizedPayerPhone) || !operator) {
-        return res.status(400).json({ error: 'Indiquez un numéro Mobile Money guinéen valide et choisissez votre opérateur.' });
+      const detectedOperator = inferGuineaOperator(normalizedPayerPhone);
+      if (!/^224\d{9}$/.test(normalizedPayerPhone) || !detectedOperator) {
+        return res.status(400).json({
+          error: 'Préfixe guinéen non reconnu pour Orange ou MTN. Vérifiez le numéro Mobile Money.'
+        });
+      }
+      if (operator && operator !== detectedOperator) {
+        console.warn('[MONERAILS] Opérateur corrigé selon le préfixe du numéro', {
+          submittedOperator: operator,
+          detectedOperator,
+          phonePrefix: normalizedPayerPhone.slice(3, 6)
+        });
       }
       if (currency !== 'XOF') {
         return res.status(400).json({ error: 'Les compétitions destinées à la Guinée doivent être tarifées en FCFA (XOF).' });
@@ -3021,7 +3043,7 @@ app.post('/api/votes/prepare', optionalAuthenticate,
         RETURNING id,candidate_id,competition_id,quantity,amount,currency,status,charged_amount,charged_currency
       `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId, candidate.competition_id,
         quantity, amount, currency, chargedAmount, chargedCurrency, paymentCountry, normalizedPayerPhone,
-        operator, quote.rate, quote.source, quote.date]);
+        detectedOperator, quote.rate, quote.source, quote.date]);
       const vote = inserted.rows[0];
       const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
       try {
@@ -3031,7 +3053,7 @@ app.post('/api/votes/prepare', optionalAuthenticate,
             'Idempotency-Key': `votify-vote-${vote.id}` },
           body: JSON.stringify({
             amount: chargedAmount, currency: chargedCurrency, country: paymentCountry,
-            operator, phone: normalizedPayerPhone, customer: { name: voterName },
+            operator: detectedOperator, phone: normalizedPayerPhone, customer: { name: voterName },
             client_reference: `votify_vote_${vote.id}`
           }),
           signal: AbortSignal.timeout(20000)
