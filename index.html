@@ -1124,8 +1124,8 @@ async function submitVote(candidateId, price, currency){
    const paymentUrl=result.payment_url||action.url||"";
    if(paymentUrl || actionType==="redirect"){
     if(paymentUrl){window.location.href=paymentUrl;return;}
-    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paieme
-                       }else{
+    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paiement.");
+    }else{
     message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
    }
    if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
