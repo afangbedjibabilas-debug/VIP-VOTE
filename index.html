@@ -971,18 +971,22 @@ function showVotePanel(candidateId, price, currency, candidateName){
    <label for="vote-country-${esc(candidateId)}">Pays depuis lequel vous payez</label>
    <select id="vote-country-${esc(candidateId)}" onchange="toggleGuineaPayment('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
     <option value="">Choisir votre pays</option>
-    <option value="GN">Guinée</option><option value="CF">Centrafrique</option><option value="TD">Tchad</option><option value="TG">Togo</option><option value="BJ">Bénin</option>
+    <option value="GN">Guinée</option><option value="CF">Centrafrique</option><option value="GQ">Guinée équatoriale</option><option value="TD">Tchad</option><option value="TG">Togo</option><option value="BJ">Bénin</option>
     <option value="CI">Côte d’Ivoire</option><option value="SN">Sénégal</option><option value="BF">Burkina Faso</option>
     <option value="ML">Mali</option><option value="NE">Niger</option><option value="GA">Gabon</option>
     <option value="CM">Cameroun</option><option value="CG">Congo</option><option value="CD">RDC</option>
     <option value="GH">Ghana</option><option value="NG">Nigeria</option><option value="OTHER">Autre pays</option>
    </select>
+   <label for="vote-payment-type-${esc(candidateId)}">Moyen de paiement</label>
+   <select id="vote-payment-type-${esc(candidateId)}" onchange="toggleGuineaPayment('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
+    <option value="MOBILE">Mobile Money</option><option value="CARD">Carte Visa / Mastercard</option>
+   </select>
    <div id="guinea-payment-fields-${esc(candidateId)}" hidden>
-    <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money</label>
+    <label for="vote-phone-${esc(candidateId)}">Numéro Mobile Money (Guinée)</label>
     <input id="vote-phone-${esc(candidateId)}" type="tel" maxlength="25" placeholder="Ex. 620000000">
     <label for="vote-operator-${esc(candidateId)}">Opérateur Mobile Money</label>
     <select id="vote-operator-${esc(candidateId)}"><option value="">Chargement des opérateurs...</option></select>
-    <p class="muted small">Guinée : GNF ; Centrafrique et Tchad : XAF ; Mali : XOF. Paiement traité par Monerails.</p>
+    <p class="muted small">La Guinée est traitée par Monerails. Centrafrique, Guinée équatoriale, Tchad et Niger sont traités par CinetPay.</p>
    </div>
    <label for="vote-quantity-${esc(candidateId)}">Nombre de votes</label>
    <input id="vote-quantity-${esc(candidateId)}" type="number" min="1" max="10000" step="1" value="1" inputmode="numeric" oninput="updateVoteTotal('${esc(candidateId)}',${Number(price)},'${esc(currency)}')">
@@ -1007,9 +1011,14 @@ function updateVoteTotal(candidateId, price, currency){
 
  // XOF et XAF sont deux devises FCFA à parité 1:1.
  // Pour la Centrafrique et le Tchad, l'affichage et l'encaissement sont en XAF.
- if(country==="CF"||country==="TD"){
+ if(["CF","GQ","TD"].includes(country)){
   total.textContent=money(amount,"XAF");
-  if(note){note.hidden=false;note.textContent="Paiement Monerails en XAF. Le montant FCFA est repris à parité 1:1.";}
+  if(note){note.hidden=false;note.textContent="Paiement CinetPay en XAF.";}
+  return;
+ }
+ if(country==="NE"){
+  total.textContent=money(amount,"XOF");
+  if(note){note.hidden=false;note.textContent="Paiement CinetPay en XOF.";}
   return;
  }
  if(country==="GN" && originalCurrency==="XOF"){
@@ -1022,33 +1031,33 @@ function updateVoteTotal(candidateId, price, currency){
    }).catch(err=>{if(note){note.hidden=false;note.textContent=err.message;}});
   return;
  }
- total.textContent=money(amount,country==="ML"?"XOF":originalCurrency);
+ total.textContent=money(amount,originalCurrency);
  if(note)note.hidden=true;
 }
 
 async function toggleGuineaPayment(candidateId, price, currency){
- const country=document.getElementById("vote-country-"+candidateId)?.value;
- const fields=document.getElementById("guinea-payment-fields-"+candidateId);
- const monerailsCountries=["GN","CF","TD","ML"];
- if(fields)fields.hidden=!monerailsCountries.includes(country);
- if(monerailsCountries.includes(country)){
-  const select=document.getElementById("vote-operator-"+candidateId);
-  if(select && select.dataset.loadedCountry!==country){
-   select.innerHTML='<option value="">Chargement...</option>';
-   select.dataset.loadedCountry="";
-   try{
-    const monerailsCurrency=country==="GN"?"GNF":(country==="CF"||country==="TD"?"XAF":"XOF");
-    const response=await fetch(API+"/api/payments/monerails/operators?country="+encodeURIComponent(country)+"&currency="+monerailsCurrency);
-    const data=await response.json();
-    if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
-    const operators=data.operators||[];
-    select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}" data-ussd-code="${esc(op.ussd_code||"")}">${esc(op.name||op.code)}</option>`).join("");
-    select.dataset.loadedCountry=country;
-    if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
-   }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
+  const country=document.getElementById("vote-country-"+candidateId)?.value;
+  const paymentType=document.getElementById("vote-payment-type-"+candidateId)?.value||"MOBILE";
+  const fields=document.getElementById("guinea-payment-fields-"+candidateId);
+  const needsMonerails=country==="GN" && paymentType==="MOBILE";
+  if(fields)fields.hidden=!needsMonerails;
+  if(needsMonerails){
+   const select=document.getElementById("vote-operator-"+candidateId);
+   if(select && select.dataset.loadedCountry!=="GN"){
+    select.innerHTML='<option value="">Chargement...</option>';
+    select.dataset.loadedCountry="";
+    try{
+     const response=await fetch(API+"/api/payments/monerails/operators?country=GN&currency=GNF");
+     const data=await response.json();
+     if(!response.ok)throw new Error(data.error||"Opérateurs indisponibles");
+     const operators=data.operators||[];
+     select.innerHTML='<option value="">Choisir votre opérateur</option>'+operators.map(op=>`<option value="${esc(op.code)}" data-ussd-code="${esc(op.ussd_code||"")}">${esc(op.name||op.code)}</option>`).join("");
+     select.dataset.loadedCountry="GN";
+     if(!operators.length)select.innerHTML='<option value="">Aucun opérateur disponible</option>';
+    }catch(err){select.innerHTML='<option value="">'+esc(err.message)+'</option>';}
+   }
   }
- }
- updateVoteTotal(candidateId,price,currency);
+  updateVoteTotal(candidateId,price,currency);
 }
 
 async function submitVote(candidateId, price, currency){
@@ -1058,6 +1067,7 @@ async function submitVote(candidateId, price, currency){
  const countryInput=document.getElementById("vote-country-"+candidateId);
  const phoneInput=document.getElementById("vote-phone-"+candidateId);
  const operatorInput=document.getElementById("vote-operator-"+candidateId);
+ const paymentType=String(document.getElementById("vote-payment-type-"+candidateId)?.value||"MOBILE").toUpperCase();
  const button=document.getElementById("vote-submit-"+candidateId);
  const name=String(nameInput?.value||"").trim();
  const email=String(emailInput?.value||"").trim().toLowerCase();
@@ -1069,7 +1079,7 @@ async function submitVote(candidateId, price, currency){
  const selectedUssdCode=String(selectedOperatorOption?.dataset?.ussdCode||"").trim();
 
  if(!paymentCountry){message("Veuillez choisir votre pays de paiement.",true);countryInput?.focus();return;}
- if(["GN","CF","TD","ML"].includes(paymentCountry) && (!phone || !operator)){message("Indiquez votre numéro Mobile Money et choisissez votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
+ if(paymentCountry==="GN" && paymentType==="MOBILE" && (!phone || !operator)){message("Indiquez votre numéro Mobile Money et choisissez votre opérateur.",true);(!phone?phoneInput:operatorInput)?.focus();return;}
  if(!name||name.length>120){
   message("Veuillez saisir votre nom (120 caractères maximum).",true);
   nameInput?.focus();
@@ -1096,61 +1106,32 @@ async function submitVote(candidateId, price, currency){
   const result=await api("/api/votes/prepare",{
    method:"POST",
    skipAuth:true,
-   body:JSON.stringify({candidateId,quantity,name,email,paymentCountry,phone,operator})
+   body:JSON.stringify({candidateId,quantity,name,email,paymentCountry,phone,operator,paymentType})
   });
+  if(result.provider==="CINETPAY"){
+   if(result.payment_confirmed===true){
+    message("Paiement confirmé. Vos votes sont enregistrés.");
+    if(button){button.disabled=true;button.textContent="Paiement confirmé";}
+    return;
+   }
+   if(!result.payment_url)throw new Error("Lien de paiement CinetPay introuvable.");
+   window.location.href=result.payment_url;
+   return;
+  }
   if(result.provider==="MONERAILS"){
    const action=result.next_action||{};
    const actionType=String(action.type||"").toLowerCase();
    const paymentUrl=result.payment_url||action.url||"";
    if(paymentUrl || actionType==="redirect"){
     if(paymentUrl){window.location.href=paymentUrl;return;}
-    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paiement.");
-   }
-   const voteId=result.vote?.id;
-   const panel=document.getElementById("vote-panel-"+candidateId);
-   const paymentStatus=String(result.status||"pending").toLowerCase();
-   const countryCode=String(paymentCountry||"").trim().toUpperCase();
-   const operatorCode=String(operator||"").trim().toUpperCase();
-   // Orange Money Guinée : Monerails documente ce code USSD si l'API ne le renvoie pas.
-   // Toujours donner la priorité au code dynamique retourné par Monerails ou la liste opérateurs.
-   const documentedOrangeGuineaUssd=(countryCode==="GN"||countryCode.includes("GUINEE")||countryCode.includes("GUINÉE")) && operatorCode.includes("ORANGE")
-     ? "*144*4*2*1#" : "";
-   const ussdCode=String(action.ussd_code||result.ussd_code||selectedUssdCode||documentedOrangeGuineaUssd||"").trim();
-   const requiresOtp=paymentStatus==="requires_otp"||actionType==="otp"||Boolean(ussdCode);
-   const actionMessage=String(action.message||"").trim();
-   if(voteId && panel){
-    let actionBox=document.getElementById("monerails-otp-"+voteId);
-    if(!actionBox){
-     actionBox=document.createElement("div");
-     actionBox.id="monerails-otp-"+voteId;
-     actionBox.className="notice";
-     const ussdHtml=ussdCode
-      ? `<div class="notice"><strong>1. Composez le code USSD suivant sur votre téléphone pour obtenir votre code de paiement :</strong><p style="font-size:24px;font-weight:800;letter-spacing:.04em;text-align:center;margin:12px 0">${esc(ussdCode)}</p><p>Suivez les instructions affichées par votre opérateur. Le code obtenu n'est pas cette syntaxe : revenez ensuite sur Votify pour le saisir à l'étape 2.</p></div>`
-      : "";
-     if(requiresOtp){
-      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong>${ussdHtml}<p><strong>2. Saisissez ici le code de paiement obtenu :</strong></p><label for="monerails-otp-code-${voteId}">Code OTP (4 à 8 chiffres)</label><input id="monerails-otp-code-${voteId}" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Saisissez le code obtenu après la syntaxe USSD"><button class="btn monerails-confirm-button" type="button">Envoyer le code OTP</button><p id="monerails-otp-status-${voteId}" class="small"></p>`;
-     }else{
-      actionBox.innerHTML=`<strong>Validation de votre paiement ${esc(operator||"Mobile Money")}</strong><p>${safeMessage||"Une demande de paiement a été envoyée. Validez-la sur votre téléphone avec votre code PIN Mobile Money."}</p>${ussdHtml}<p>Après validation sur votre téléphone, attendez la confirmation du paiement. Les votes seront ajoutés automatiquement.</p>`;
-     }
-     panel.appendChild(actionBox);
-     const confirmButton=actionBox.querySelector(".monerails-confirm-button");
-     if(confirmButton){
-      confirmButton.addEventListener("click",()=>{
-       if(typeof window.authorizeMonerailsVote==="function"){
-        window.authorizeMonerailsVote(String(voteId),String(candidateId));
-       }else{
-        message("La validation du code Monerails n’est pas disponible. Veuillez actualiser la page puis réessayer.",true);
-       }
-      });
-     }
-    }
-   }else{
+    throw new Error("Monerails demande une redirection, mais n'a pas fourni d'adresse de paieme
+                       }else{
     message("Demande Monerails créée ("+paymentStatus+"). "+(actionMessage||"Suivez les instructions de votre téléphone pour valider le paiement."));
    }
    if(button){button.disabled=true;button.textContent="Paiement en attente de confirmation";}
    return;
   }
-  if(!result.checkout_url)throw new Error("Lien de paiement introuvable.");
+  if(!result.checkout_url)throw new Error("Lien de paiement SASPAY introuvable.");
   window.location.href=result.checkout_url;
  }catch(err){
   message(err.message,true);
@@ -2273,6 +2254,39 @@ document.getElementById("campaignForm")?.addEventListener("submit",async e=>{e.p
 async function loadTicketing(){const pub=document.getElementById("ticketEventList"),mine=document.getElementById("myTicketEventList");try{const r=await api("/api/services/events",{skipAuth:true});pub.innerHTML=(r.events||[]).map(e=>`<article class="card"><h3>${esc(e.title)}</h3><p>${esc(e.description)}</p><p>📍 ${esc(e.venue)} · ${fmtDate(e.starts_at)}</p><p class="small muted">Organisateur : ${esc(e.owner_name||"")}</p></article>`).join("")||"Aucun événement publié.";}catch(e){pub.textContent=e.message;}if(token){try{const r=await api("/api/services/events/mine");mine.innerHTML=(r.events||[]).map(e=>`<article class="card"><h3>${esc(e.title)}</h3><p>${esc(e.venue)} · ${fmtDate(e.starts_at)}</p><p>Statut : ${esc(e.status)}</p><p>${(e.ticket_types||[]).map(t=>`${esc(t.name)} : ${money(t.price,t.currency)} (${t.quantity_sold}/${t.quantity_total})`).join(" · ")}</p><button class="btn secondary" onclick="setEventStatus(${Number(e.id)},'published')">Publier</button><button class="btn secondary" onclick="setEventStatus(${Number(e.id)},'paused')">Mettre en pause</button></article>`).join("")||"Vous n’avez pas encore créé d’événement.";}catch(e){mine.textContent=e.message;}}else mine.textContent="Connectez-vous pour gérer vos événements.";}
 async function setEventStatus(id,status){try{await api(`/api/services/events/${id}/status`,{method:"PATCH",body:JSON.stringify({status})});message("Statut de l’événement mis à jour.");loadTicketing();}catch(e){message(e.message,true)}}
 document.getElementById("ticketEventForm")?.addEventListener("submit",async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));const payload={title:d.title,description:d.description,venue:d.venue,country:d.country,startsAt:new Date(d.startsAt).toISOString(),ticketTypes:[{name:d.ticketName,price:Number(d.ticketPrice),currency:d.ticketCurrency,quantity:Number(d.ticketQuantity)}]};try{await api("/api/services/events",{method:"POST",body:JSON.stringify(payload)});message("Événement créé en brouillon.");e.target.reset();loadTicketing();}catch(err){message(err.message,true)}});
+
+// Retour CinetPay : afficher le résultat après vérification serveur, sans se fier à l'URL seule.
+(function(){
+ const params=new URLSearchParams(window.location.search);
+ const voteId=params.get("vote");
+ if(!params.has("cinetpay")||!voteId||!/^\d+$/.test(voteId))return;
+ const state=params.get("cinetpay");
+ const notice=state==="failed"
+   ?"Le paiement n'a pas abouti. Aucun vote n'a été ajouté."
+   :"Retour de CinetPay : vérification du paiement en cours…";
+ if(typeof message==="function")message(notice,state==="failed");
+ if(state==="failed")return;
+ let attempts=0;
+ const poll=async()=>{
+  attempts++;
+  try{
+   const response=await fetch(API+"/api/payments/cinetpay/"+encodeURIComponent(voteId)+"/status");
+   const data=await response.json();
+   if(response.ok&&data.payment_confirmed===true){
+    if(typeof message==="function")message("Paiement confirmé par CinetPay. Vos votes sont enregistrés.");
+    return;
+   }
+   if(response.ok&&String(data.status).toUpperCase()==="FAILED"){
+    if(typeof message==="function")message("Paiement échoué. Aucun vote n'a été ajouté.",true);
+    return;
+   }
+  }catch(_){}
+  if(attempts<8)setTimeout(poll,4000);
+  else if(typeof message==="function")message("Votre paiement est encore en vérification. Ne payez pas une deuxième fois; les votes seront ajoutés après confirmation.");
+ };
+ poll();
+})();
+
 </script>
 </body>
 </html>
