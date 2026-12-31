@@ -2599,20 +2599,45 @@ async function getCinetpayAccessToken(country, cardPayment = false) {
     body: JSON.stringify({ api_key: credentials.apiKey, api_password: credentials.apiPassword }),
     signal: AbortSignal.timeout(15000)
   });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok || !payload.access_token) {
-    console.error('[CINETPAY AUTH] Échec authentification', {
-      country, httpStatus: response.status, code: payload.code || null,
-      message: payload.message || payload.error || null
-    });
-    throw new Error('Authentification CinetPay impossible. Vérifiez les clés API du pays.');
+  const responseText = await response.text();
+  let payload = {};
+  try {
+    payload = responseText ? JSON.parse(responseText) : {};
+  } catch (_) {
+    // Ne jamais journaliser une réponse brute qui pourrait contenir des données sensibles.
+    payload = { non_json_response: true };
+  }
+
+  const authData = payload.data && typeof payload.data === 'object'
+    ? payload.data
+    : payload;
+  const accessToken = payload.access_token || authData.access_token || authData.token || null;
+
+  if (!response.ok || !accessToken) {
+    // Les réponses CinetPay peuvent placer le détail dans description/details/errors.
+    // On journalise uniquement les champs de diagnostic, jamais les clés ni le mot de passe.
+    const diagnostic = {
+      country,
+      httpStatus: response.status,
+      code: payload.code ?? authData.code ?? null,
+      message: payload.message ?? authData.message ?? null,
+      description: payload.description ?? authData.description ?? null,
+      error: typeof payload.error === 'string' ? payload.error :
+        (typeof authData.error === 'string' ? authData.error : null),
+      details: payload.details ?? authData.details ?? null,
+      errors: payload.errors ?? authData.errors ?? null,
+      responseFields: Object.keys(payload || {}).slice(0, 30),
+      dataFields: Object.keys(authData || {}).slice(0, 30)
+    };
+    console.error('[CINETPAY AUTH] Échec authentification - diagnostic sans secrets', diagnostic);
+    throw new Error(`Authentification CinetPay impossible (HTTP ${response.status}, code ${diagnostic.code ?? 'inconnu'}). Consultez les logs serveur.`);
   }
   const expiresIn = Math.max(60, Number(payload.expires_in) || 3600);
   cinetpayTokenCache.set(credentials.cacheKey, {
-    token: payload.access_token,
+    token: accessToken,
     expiresAt: Date.now() + expiresIn * 1000
   });
-  return payload.access_token;
+  return accessToken;
 }
 
 async function getCinetpayPaymentStatus(merchantTransactionId, country, cardPayment = false) {
