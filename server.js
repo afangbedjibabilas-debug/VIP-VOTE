@@ -221,7 +221,7 @@ app.get('/api/payments/monerails/operators', asyncHandler(async (req, res) => {
   if (!key) return res.status(503).json({ error: 'Monerails n’est pas encore configuré.' });
   const country = String(req.query.country || 'GN').toUpperCase();
   const currency = String(req.query.currency || (country === 'GN' ? 'GNF' : country === 'CF' || country === 'TD' ? 'XAF' : 'XOF')).toUpperCase();
-  const allowed = { GN: 'GNF' };
+  const allowed = { GN: 'GNF', CF: 'XAF', TD: 'XAF', ML: 'XOF' };
   if (allowed[country] !== currency) return res.status(400).json({ error: 'Pays ou devise Monerails non pris en charge.' });
   const response = await fetch(`https://api.monerails.com/v1/operators?currency=${encodeURIComponent(currency)}&country=${encodeURIComponent(country)}`, {
     headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
@@ -230,31 +230,11 @@ app.get('/api/payments/monerails/operators', asyncHandler(async (req, res) => {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) return res.status(502).json({ error: payload?.error?.message || payload?.message || 'Impossible de charger les opérateurs Monerails.' });
   const operators = Array.isArray(payload.data) ? payload.data : (Array.isArray(payload.operators) ? payload.operators : []);
-  res.json({ operators: operators.filter(op => op && op.code).map(op => {
-    const name = String(op.name || op.code);
-    const rawCode = String(op.code).trim().toUpperCase();
-
-    // Monerails utilise ORANGE pour Orange Money et MTN pour MTN MoMo.
-    // Le libellé renvoyé par l'API est prioritaire pour éviter qu'une
-    // option affichée « Orange Money » transmette par erreur le code MTN.
-    const normalizedName = name.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toUpperCase();
-    let code = rawCode;
-    if (normalizedName.includes('ORANGE')) code = 'ORANGE';
-    else if (normalizedName.includes('MTN')) code = 'MTN';
-
-    if (code !== rawCode) {
-      console.warn('[MONERAILS OPERATORS] Code harmonisé depuis le libellé', {
-        rawCode, normalizedCode: code, operatorName: name
-      });
-    }
-
-    return {
-      code,
-      name,
-      authorization: Array.isArray(op.authorization) ? op.authorization : [],
-      ussd_code: op.ussd_code || null
-    };
-  }) });
+  res.json({ operators: operators.filter(op => op && op.code).map(op => ({
+    code: String(op.code).toUpperCase(), name: String(op.name || op.code),
+    authorization: Array.isArray(op.authorization) ? op.authorization : [],
+    ussd_code: op.ussd_code || null
+  })) });
 }));
 
 // Autorisation OTP Monerails : le paiement reste en attente jusqu'au webhook final.
@@ -1091,8 +1071,7 @@ async function initializeDatabase() {
   ADD COLUMN IF NOT EXISTS payment_operator VARCHAR(80),
   ADD COLUMN IF NOT EXISTS fx_rate NUMERIC(24,10),
   ADD COLUMN IF NOT EXISTS fx_rate_source VARCHAR(80),
-  ADD COLUMN IF NOT EXISTS fx_rate_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS notify_token VARCHAR(255);
+  ADD COLUMN IF NOT EXISTS fx_rate_at TIMESTAMPTZ;
 
     CREATE TABLE IF NOT EXISTS sebpay_webhook_events (
       event_id VARCHAR(255) PRIMARY KEY,
@@ -2585,239 +2564,6 @@ const optionalAuthenticate = asyncHandler(async (req, res, next) => {
   next();
 });
 
-
-// CINETPAY API V1 : comptes distincts par pays, confirmation uniquement via API officielle.
-const cinetpayTokenCache = new Map();
-const CINETPAY_COUNTRIES = {
-  CF: { currency: 'XAF', name: 'Centrafrique' },
-  GQ: { currency: 'XAF', name: 'Guinée équatoriale' },
-  TD: { currency: 'XAF', name: 'Tchad' },
-  NE: { currency: 'XOF', name: 'Niger' }
-};
-
-function cinetpayCredentials(country, cardPayment = false) {
-  const suffix = String(country || '').toUpperCase();
-  const apiKey = process.env[`CINETPAY_API_KEY_${suffix}`] ||
-    (cardPayment ? process.env.CINETPAY_API_KEY : '');
-  const apiPassword = process.env[`CINETPAY_API_PASSWORD_${suffix}`] ||
-    (cardPayment ? process.env.CINETPAY_API_PASSWORD : '');
-  if (!apiKey || !apiPassword) {
-    throw new Error(`Identifiants CinetPay manquants pour ${suffix || 'le paiement carte'}.`);
-  }
-  return { apiKey, apiPassword, cacheKey: `${suffix}:${apiKey}` };
-}
-
-async function getCinetpayAccessToken(country, cardPayment = false) {
-  const credentials = cinetpayCredentials(country, cardPayment);
-  const cached = cinetpayTokenCache.get(credentials.cacheKey);
-  if (cached && cached.expiresAt > Date.now() + 60000) return cached.token;
-
-  const baseUrl = (process.env.CINETPAY_BASE_URL || 'https://api.cinetpay.co').replace(/\/+$/, '');
-  const response = await fetch(`${baseUrl}/v1/oauth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ api_key: credentials.apiKey, api_password: credentials.apiPassword }),
-    signal: AbortSignal.timeout(15000)
-  });
-  const responseText = await response.text();
-  let payload = {};
-  try {
-    payload = responseText ? JSON.parse(responseText) : {};
-  } catch (_) {
-    // Ne jamais journaliser une réponse brute qui pourrait contenir des données sensibles.
-    payload = { non_json_response: true };
-  }
-
-  const authData = payload.data && typeof payload.data === 'object'
-    ? payload.data
-    : payload;
-  const accessToken = payload.access_token || authData.access_token || authData.token || null;
-
-  if (!response.ok || !accessToken) {
-    // Les réponses CinetPay peuvent placer le détail dans description/details/errors.
-    // On journalise uniquement les champs de diagnostic, jamais les clés ni le mot de passe.
-    const diagnostic = {
-      country,
-      httpStatus: response.status,
-      code: payload.code ?? authData.code ?? null,
-      message: payload.message ?? authData.message ?? null,
-      description: payload.description ?? authData.description ?? null,
-      error: typeof payload.error === 'string' ? payload.error :
-        (typeof authData.error === 'string' ? authData.error : null),
-      details: payload.details ?? authData.details ?? null,
-      errors: payload.errors ?? authData.errors ?? null,
-      responseFields: Object.keys(payload || {}).slice(0, 30),
-      dataFields: Object.keys(authData || {}).slice(0, 30)
-    };
-    console.error('[CINETPAY AUTH] Échec authentification - diagnostic sans secrets', diagnostic);
-    throw new Error(`Authentification CinetPay impossible (HTTP ${response.status}, code ${diagnostic.code ?? 'inconnu'}). Consultez les logs serveur.`);
-  }
-  const expiresIn = Math.max(60, Number(payload.expires_in) || 3600);
-  cinetpayTokenCache.set(credentials.cacheKey, {
-    token: accessToken,
-    expiresAt: Date.now() + expiresIn * 1000
-  });
-  return accessToken;
-}
-
-async function getCinetpayPaymentStatus(merchantTransactionId, country, cardPayment = false) {
-  const token = await getCinetpayAccessToken(country, cardPayment);
-  const baseUrl = (process.env.CINETPAY_BASE_URL || 'https://api.cinetpay.co').replace(/\/+$/, '');
-  const response = await fetch(`${baseUrl}/v1/payment/${encodeURIComponent(merchantTransactionId)}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-    signal: AbortSignal.timeout(15000)
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(`Vérification CinetPay impossible (HTTP ${response.status}).`);
-  return payload.data || payload;
-}
-
-async function applyCinetpayStatus(statusPayload, expectedVoteId = null) {
-  const merchantId = String(statusPayload?.merchant_transaction_id || '').trim();
-  const transactionId = String(statusPayload?.transaction_id || '').trim();
-  if (!merchantId || !transactionId) {
-    return { ok: false, httpStatus: 400, error: 'Réponse de statut CinetPay incomplète.' };
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await client.query(`
-      SELECT id, quantity, amount, currency, charged_amount, charged_currency,
-             payment_country, payment_provider, provider_reference, status
-      FROM vote_transactions
-      WHERE payment_provider='CINETPAY' AND provider_reference=$1
-      FOR UPDATE
-    `, [merchantId]);
-    if (!result.rows.length) {
-      await client.query('ROLLBACK');
-      return { ok: false, httpStatus: 404, error: 'Transaction CinetPay introuvable.' };
-    }
-
-    const vote = result.rows[0];
-    if (expectedVoteId && String(vote.id) !== String(expectedVoteId)) {
-      await client.query('ROLLBACK');
-      return { ok: false, httpStatus: 409, error: 'La transaction CinetPay ne correspond pas à ce vote.' };
-    }
-    if (vote.status === 'confirmed') {
-      await client.query('COMMIT');
-      return { ok: true, status: 'SUCCESS', payment_confirmed: true, already_confirmed: true,
-        vote_id: vote.id, quantity: vote.quantity };
-    }
-
-    const status = String(statusPayload.status || '').toUpperCase();
-    if (status === 'SUCCESS' || Number(statusPayload.code) === 100) {
-      const paidAmount = Number(statusPayload.amount ?? vote.charged_amount ?? vote.amount);
-      const paidCurrency = String(statusPayload.currency || vote.charged_currency || vote.currency).toUpperCase();
-      const expectedAmount = Number(vote.charged_amount ?? vote.amount);
-      const expectedCurrency = String(vote.charged_currency || vote.currency).toUpperCase();
-      if (!Number.isSafeInteger(paidAmount) || paidAmount !== expectedAmount || paidCurrency !== expectedCurrency) {
-        await client.query('ROLLBACK');
-        console.error('[CINETPAY] Montant/devise non conformes', {
-          voteId: vote.id, paidAmount, expectedAmount, paidCurrency, expectedCurrency
-        });
-        return { ok: false, httpStatus: 400, error: 'Montant ou devise CinetPay non conforme.' };
-      }
-      const updated = await client.query(`
-        UPDATE vote_transactions
-        SET status='confirmed', confirmed_at=COALESCE(confirmed_at,NOW()),
-            provider_transaction_id=$2, charged_amount=$3, net_amount=$3, charged_currency=$4
-        WHERE id=$1 AND status='pending'
-        RETURNING id, quantity
-      `, [vote.id, transactionId, paidAmount, paidCurrency]);
-      await client.query('COMMIT');
-      return { ok: true, status: 'SUCCESS', payment_confirmed: true,
-        already_confirmed: !updated.rows.length, vote_id: vote.id, quantity: vote.quantity };
-    }
-
-    if (['FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED'].includes(status) ||
-        [2003, 2010, 2005].includes(Number(statusPayload.code))) {
-      await client.query(`
-        UPDATE vote_transactions SET status='failed', provider_transaction_id=$2
-        WHERE id=$1 AND status='pending'
-      `, [vote.id, transactionId]);
-      await client.query('COMMIT');
-      return { ok: true, status: 'FAILED', payment_confirmed: false,
-        vote_id: vote.id, quantity: vote.quantity };
-    }
-
-    await client.query('COMMIT');
-    return { ok: true, status: status || 'PENDING', payment_confirmed: false,
-      vote_id: vote.id, quantity: vote.quantity };
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
-app.get('/api/payments/cinetpay/:voteId/status', asyncHandler(async (req, res) => {
-  const voteId = String(req.params.voteId || '');
-  if (!/^\d+$/.test(voteId)) return res.status(400).json({ error: 'Identifiant de vote invalide.' });
-  const found = await pool.query(`
-    SELECT id, provider_reference, payment_country, payment_operator, status
-    FROM vote_transactions WHERE id=$1 AND payment_provider='CINETPAY'
-  `, [voteId]);
-  if (!found.rows.length || !found.rows[0].provider_reference) {
-    return res.status(404).json({ error: 'Paiement CinetPay introuvable.' });
-  }
-  if (found.rows[0].status === 'confirmed') {
-    return res.json({ status: 'SUCCESS', payment_confirmed: true, vote_id: voteId });
-  }
-  if (found.rows[0].status === 'failed' || found.rows[0].status === 'refunded') {
-    return res.json({ status: 'FAILED', payment_confirmed: false, vote_id: voteId });
-  }
-  const country = found.rows[0].payment_country;
-  const canonical = await getCinetpayPaymentStatus(found.rows[0].provider_reference, country,
-    String(found.rows[0].payment_operator || '').toUpperCase() === 'CARD');
-  const outcome = await applyCinetpayStatus(canonical, voteId);
-  if (!outcome.ok) return res.status(outcome.httpStatus || 400).json({ error: outcome.error });
-  return res.json({ status: outcome.status, payment_confirmed: outcome.payment_confirmed,
-    vote_id: outcome.vote_id, quantity: outcome.quantity });
-}));
-
-app.get('/api/webhooks/cinetpay', (req, res) => {
-  // CinetPay peut sonder l'URL en GET pour vérifier son accessibilité.
-  return res.status(200).send('OK');
-});
-
-app.post('/api/webhooks/cinetpay', asyncHandler(async (req, res) => {
-  const merchantId = String(req.body?.merchant_transaction_id || '').trim();
-  const transactionId = String(req.body?.transaction_id || '').trim();
-  const notifyToken = String(req.body?.notify_token || '').trim();
-  if (!merchantId || !transactionId || !notifyToken) {
-    return res.status(400).json({ error: 'Notification CinetPay incomplète.' });
-  }
-
-  const found = await pool.query(`
-    SELECT id, notify_token, payment_country, payment_operator
-    FROM vote_transactions
-    WHERE payment_provider='CINETPAY' AND provider_reference=$1
-    LIMIT 1
-  `, [merchantId]);
-  if (!found.rows.length) return res.status(503).json({ error: 'Transaction inconnue. Nouvelle tentative requise.' });
-  const expectedToken = String(found.rows[0].notify_token || '');
-  const receivedBuffer = Buffer.from(notifyToken);
-  const expectedBuffer = Buffer.from(expectedToken);
-  if (!expectedToken || receivedBuffer.length !== expectedBuffer.length ||
-      !crypto.timingSafeEqual(receivedBuffer, expectedBuffer)) {
-    return res.status(403).json({ error: 'Jeton de notification CinetPay invalide.' });
-  }
-
-  // Le webhook n'est qu'un signal : le statut canonique est relu auprès de CinetPay.
-  const canonical = await getCinetpayPaymentStatus(merchantId, found.rows[0].payment_country,
-    String(found.rows[0].payment_operator || '').toUpperCase() === 'CARD');
-  if (String(canonical.transaction_id || '') !== transactionId) {
-    return res.status(409).json({ error: 'Identifiant de transaction CinetPay incohérent.' });
-  }
-  const outcome = await applyCinetpayStatus(canonical, found.rows[0].id);
-  if (!outcome.ok) return res.status(outcome.httpStatus || 400).json({ error: outcome.error });
-  return res.status(200).json({ received: true, confirmed: outcome.payment_confirmed, status: outcome.status });
-}));
-
-
 app.post('/api/votes/prepare', optionalAuthenticate,
   asyncHandler(async (req, res) => {
     const candidateId = req.body.candidateId;
@@ -2862,156 +2608,44 @@ app.post('/api/votes/prepare', optionalAuthenticate,
       return res.status(400).json({ error: 'Montant ou devise de la compétition invalide' });
     }
 
-    // Routage convenu VOTIFY :
-    // CinetPay = Centrafrique, Guinée équatoriale, Tchad, Niger et cartes bancaires.
-    // Monerails = Guinée uniquement. SASPAY = tous les autres pays.
-    const paymentType = String(req.body.paymentType || 'MOBILE').trim().toUpperCase();
-    const isCardPayment = paymentType === 'CARD';
-    if (!['MOBILE', 'CARD'].includes(paymentType)) {
-      return res.status(400).json({ error: 'Mode de paiement invalide.' });
-    }
-
-    const cinetpayCountry = Object.prototype.hasOwnProperty.call(CINETPAY_COUNTRIES, paymentCountry);
-    const useCinetpay = isCardPayment || cinetpayCountry;
-
-    if (useCinetpay) {
-      const cinetpayCurrency = isCardPayment
-        ? currency
-        : CINETPAY_COUNTRIES[paymentCountry].currency;
-      if (!['XOF', 'XAF', 'GNF', 'CDF'].includes(cinetpayCurrency)) {
-        return res.status(400).json({ error: 'CinetPay accepte uniquement XOF, XAF, GNF ou CDF pour ce compte.' });
-      }
-      if (!Number.isSafeInteger(amount) || amount <= 0) {
-        return res.status(400).json({ error: 'Le montant CinetPay doit être un nombre entier positif.' });
-      }
-      if (!isCardPayment && currency !== cinetpayCurrency) {
-        return res.status(400).json({
-          error: `La compétition doit être configurée en ${cinetpayCurrency} pour les paiements depuis ${CINETPAY_COUNTRIES[paymentCountry].name}.`
-        });
-      }
-      const accountCountry = isCardPayment
-        ? String(process.env.CINETPAY_CARD_ACCOUNT_COUNTRY || '').toUpperCase()
-        : paymentCountry;
-      if (!accountCountry) {
-        return res.status(503).json({ error: 'Configurez CINETPAY_CARD_ACCOUNT_COUNTRY pour les paiements Visa/Mastercard.' });
-      }
-      let accessToken;
-      try {
-        accessToken = await getCinetpayAccessToken(accountCountry, isCardPayment);
-      } catch (error) {
-        console.error('[CINETPAY] Authentification impossible:', error.message);
-        return res.status(503).json({ error: error.message });
-      }
-
-      const inserted = await pool.query(`
-        INSERT INTO vote_transactions
-          (voter_id,voter_name,voter_email,candidate_id,competition_id,quantity,amount,currency,
-           payment_provider,status,charged_amount,charged_currency,payment_country)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'CINETPAY','pending',$7,$8,$9)
-        RETURNING id,candidate_id,competition_id,quantity,amount,currency,status
-      `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId,
-        candidate.competition_id, quantity, amount, currency, accountCountry]);
-      const vote = inserted.rows[0];
-      const merchantTransactionId = `VTY${vote.id}`;
-      const publicUrl = (process.env.VOTIFY_PUBLIC_URL || 'https://votify.cc').replace(/\/+$/, '');
-      const notifyUrl = process.env.CINETPAY_NOTIFY_URL ||
-        `${(process.env.VOTIFY_API_URL || '').replace(/\/+$/, '')}/api/webhooks/cinetpay`;
-      if (!/^https:\/\//i.test(notifyUrl) || notifyUrl.length > 120 ||
-          !/^https:\/\//i.test(publicUrl) || publicUrl.length > 100) {
-        await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
-        return res.status(503).json({ error: 'Configurez une URL publique HTTPS CinetPay valide (CINETPAY_NOTIFY_URL et VOTIFY_PUBLIC_URL).' });
-      }
-      try {
-        const firstName = voterName.split(/\s+/)[0] || voterName;
-        const lastName = voterName.split(/\s+/).slice(1).join(' ') || firstName;
-        const paymentResponse = await fetch(
-          `${(process.env.CINETPAY_BASE_URL || 'https://api.cinetpay.co').replace(/\/+$/, '')}/v1/payment`,
-          {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
-              currency: cinetpayCurrency,
-              merchant_transaction_id: merchantTransactionId,
-              amount,
-              lang: 'fr',
-              designation: `Vote VOTIFY - ${quantity} voix`,
-              ...(isCardPayment ? { payment_method: 'CARD' } : {}),
-              client_email: voterEmail,
-              client_first_name: firstName,
-              client_last_name: lastName,
-              ...(isCardPayment ? {} : { client_phone_number: phone || undefined }),
-              success_url: `${publicUrl}/?cinetpay=return&vote=${vote.id}`,
-              failed_url: `${publicUrl}/?cinetpay=failed&vote=${vote.id}`,
-              notify_url: notifyUrl
-            }),
-            signal: AbortSignal.timeout(20000)
-          }
-        );
-        const paymentPayload = await paymentResponse.json().catch(() => ({}));
-        if (!paymentResponse.ok || Number(paymentPayload.code) !== 200 ||
-            !paymentPayload.payment_url || !paymentPayload.notify_token) {
-          const details = paymentPayload.message || paymentPayload.error || `HTTP ${paymentResponse.status}`;
-          throw new Error(typeof details === 'string' ? details : JSON.stringify(details));
-        }
-        await pool.query(`
-          UPDATE vote_transactions
-          SET provider_reference=$1, provider_transaction_id=$2, notify_token=$3,
-              charged_amount=$4, charged_currency=$5, payment_operator=$7
-          WHERE id=$6 AND status='pending'
-        `, [merchantTransactionId, String(paymentPayload.transaction_id || ''),
-          String(paymentPayload.notify_token), amount, cinetpayCurrency, vote.id,
-          isCardPayment ? 'CARD' : 'MOBILE_MONEY']);
-        const directStatus = String(paymentPayload.details?.status || '').toUpperCase();
-        if (directStatus === 'SUCCESS') {
-          const canonical = await getCinetpayPaymentStatus(merchantTransactionId, accountCountry, isCardPayment);
-          const outcome = await applyCinetpayStatus(canonical, vote.id);
-          if (!outcome.ok) throw new Error(outcome.error);
-          return res.status(201).json({ message: 'Paiement CinetPay confirmé.', provider: 'CINETPAY',
-            vote, payment_confirmed: outcome.payment_confirmed });
-        }
-        if (directStatus === 'FAILED') {
-          await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
-          return res.status(402).json({ error: paymentPayload.details?.message || 'Paiement CinetPay échoué.' });
-        }
-        if (paymentPayload.details?.must_be_redirected === true) {
-          return res.status(201).json({
-            message: 'Paiement CinetPay préparé.',
-            provider: 'CINETPAY',
-            vote,
-            payment_url: paymentPayload.payment_url,
-            merchant_transaction_id: merchantTransactionId
-          });
-        }
-        return res.status(201).json({
-          message: paymentPayload.details?.message || 'Paiement CinetPay en attente.',
-          provider: 'CINETPAY', vote, payment_url: paymentPayload.payment_url,
-          merchant_transaction_id: merchantTransactionId
-        });
-      } catch (error) {
-        await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
-        console.error('[CINETPAY] Initialisation échouée:', error.message);
-        return res.status(502).json({ error: 'Impossible de démarrer le paiement CinetPay.', details: error.message });
-      }
-    }
-
-    // Monerails : Guinée uniquement (GNF). Aucun autre pays n'est routé vers Monerails.
-    if (paymentCountry === 'GN') {
-      const chargedCurrency = 'GNF';
+    // Monerails : Guinée, Centrafrique, Tchad et Mali. Tous les autres pays passent par SASPAY.
+    const monerailsCurrencies = { GN: 'GNF', CF: 'XAF', TD: 'XAF', ML: 'XOF' };
+    if (Object.prototype.hasOwnProperty.call(monerailsCurrencies, paymentCountry)) {
+      const chargedCurrency = monerailsCurrencies[paymentCountry];
+      const phonePrefixes = { GN: '224', CF: '236', TD: '235', ML: '223' };
       const normalizedPhone = String(phone || '').replace(/\D/g, '');
-      const normalizedPayerPhone = normalizedPhone.startsWith('224') ? normalizedPhone : `224${normalizedPhone}`;
+      const prefix = phonePrefixes[paymentCountry];
+      const normalizedPayerPhone = normalizedPhone.startsWith(prefix) ? normalizedPhone : `${prefix}${normalizedPhone}`;
       if (!/^\d{8,12}$/.test(normalizedPayerPhone) || !operator) {
-        return res.status(400).json({ error: 'Indiquez un numéro Mobile Money guinéen valide et choisissez votre opérateur.' });
+        return res.status(400).json({ error: 'Indiquez un numéro Mobile Money valide et choisissez votre opérateur.' });
       }
-      if (currency !== 'XOF') {
+      if (paymentCountry === 'GN' && currency !== 'XOF') {
         return res.status(400).json({ error: 'Les compétitions destinées à la Guinée doivent être tarifées en FCFA (XOF).' });
+      }
+      if ((paymentCountry === 'CF' || paymentCountry === 'TD') && !['XOF', 'XAF'].includes(currency)) {
+        return res.status(400).json({ error: 'Pour la Centrafrique et le Tchad, le prix de la compétition doit être en FCFA (XOF ou XAF).' });
+      }
+      if (paymentCountry === 'ML' && currency !== 'XOF') {
+        return res.status(400).json({ error: 'Les compétitions destinées au Mali doivent être tarifées en XOF.' });
       }
       const apiKey = process.env.MONERAILS_API_KEY;
       if (!apiKey) return res.status(503).json({ error: 'Configuration Monerails manquante.' });
-      const quote = await getXofToGnfRate();
-      const chargedAmount = Math.ceil(amount * quote.rate);
+
+      let chargedAmount = amount;
+      let fxRate = null;
+      let fxSource = null;
+      let fxDate = null;
+      if (paymentCountry === 'GN') {
+        const quote = await getXofToGnfRate();
+        chargedAmount = Math.ceil(amount * quote.rate);
+        fxRate = quote.rate;
+        fxSource = quote.source;
+        fxDate = quote.date;
+      }
       if (!Number.isSafeInteger(chargedAmount) || chargedAmount <= 0) {
         return res.status(400).json({ error: 'Montant à encaisser invalide.' });
       }
+
       const inserted = await pool.query(`
         INSERT INTO vote_transactions
           (voter_id,voter_name,voter_email,candidate_id,competition_id,quantity,amount,currency,
@@ -3021,7 +2655,7 @@ app.post('/api/votes/prepare', optionalAuthenticate,
         RETURNING id,candidate_id,competition_id,quantity,amount,currency,status,charged_amount,charged_currency
       `, [req.user ? req.user.id : null, voterName, voterEmail, candidateId, candidate.competition_id,
         quantity, amount, currency, chargedAmount, chargedCurrency, paymentCountry, normalizedPayerPhone,
-        operator, quote.rate, quote.source, quote.date]);
+        operator, fxRate, fxSource, fxDate]);
       const vote = inserted.rows[0];
       const baseUrl = (process.env.MONERAILS_BASE_URL || 'https://api.monerails.com/v1').replace(/\/+$/, '');
       try {
@@ -3030,8 +2664,12 @@ app.post('/api/votes/prepare', optionalAuthenticate,
           headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json',
             'Idempotency-Key': `votify-vote-${vote.id}` },
           body: JSON.stringify({
-            amount: chargedAmount, currency: chargedCurrency, country: paymentCountry,
-            operator, phone: normalizedPayerPhone, customer: { name: voterName },
+            amount: chargedAmount,
+            currency: chargedCurrency,
+            country: paymentCountry,
+            operator,
+            phone: normalizedPayerPhone,
+            customer: { name: voterName },
             client_reference: `votify_vote_${vote.id}`
           }),
           signal: AbortSignal.timeout(20000)
@@ -3043,7 +2681,13 @@ app.post('/api/votes/prepare', optionalAuthenticate,
         const collection = payload.data || payload;
         if (!paymentResponse.ok || !collection.id) {
           const providerMessage = payload?.error?.message || payload?.message || payload?.detail || payload?.error || `HTTP ${paymentResponse.status}`;
-          throw new Error(typeof providerMessage === 'string' ? providerMessage : JSON.stringify(providerMessage));
+          const diagnostic = { httpStatus: paymentResponse.status,
+            providerMessage: typeof providerMessage === 'string' ? providerMessage : JSON.stringify(providerMessage),
+            providerCode: payload?.error?.code || payload?.code || null,
+            providerType: payload?.error?.type || payload?.type || null, responseBody: payload };
+          const error = new Error(diagnostic.providerMessage);
+          error.monerailsDiagnostic = diagnostic;
+          throw error;
         }
         await pool.query(`UPDATE vote_transactions SET provider_reference=$1 WHERE id=$2 AND status='pending'`,
           [String(collection.id), vote.id]);
@@ -3055,16 +2699,23 @@ app.post('/api/votes/prepare', optionalAuthenticate,
           payment_url: collection.url || collection.next_action?.url || null,
           failure_message: collection.failure_message || null,
           charged_amount: chargedAmount, charged_currency: chargedCurrency,
-          amount_xof: amount, amount_gnf: chargedAmount, exchange_rate: quote.rate, rate_date: quote.date
+          ...(paymentCountry === 'GN' ? { amount_xof: amount, amount_gnf: chargedAmount, exchange_rate: fxRate, rate_date: fxDate } : {})
         });
       } catch (error) {
         await pool.query(`UPDATE vote_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [vote.id]);
-        console.error('[MONERAILS] Initialisation échouée:', error.message);
+        if (error.monerailsDiagnostic) {
+          const diagnostic = error.monerailsDiagnostic;
+          console.error('Monerails collection rejected:', JSON.stringify({
+            httpStatus: diagnostic.httpStatus, providerMessage: diagnostic.providerMessage,
+            providerCode: diagnostic.providerCode, providerType: diagnostic.providerType,
+            responseBody: redactMonerailsResponse(diagnostic.responseBody)
+          }));
+        } else console.error('Monerails collection transport error:', error.message);
         return res.status(502).json({ error: 'Impossible de démarrer le paiement Monerails.' });
       }
     }
 
-    // SASPAY : tous les pays restants en paiement Mobile Money.
+    // Flux SASPAY : tous les pays hors Guinée, Centrafrique, Tchad et Mali (Mali via Monerails).
     const apiKey = process.env.SASPAY_API_KEY;
     const baseUrl = (process.env.SASPAY_BASE_URL || 'https://api.saspay.me/api/v1').replace(/\/+$/, '');
     if (!apiKey) return res.status(500).json({ error: 'Configuration SASPAY manquante' });
